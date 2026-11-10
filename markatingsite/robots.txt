@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://mailer.blueglobaltechnology.com/markatingsite/sitemap.xml

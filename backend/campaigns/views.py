@@ -22,6 +22,15 @@ from django.core.mail import get_connection, EmailMessage, EmailMultiAlternative
 
 from .services.laya_service import LayaAIService
 from .services.template_validator import validate_template_content
+from accounts.tenant import (
+    FeaturePermission,
+    TenantDenied,
+    consume_scrape,
+    guard,
+    mail_block_reason,
+    scrape_remaining,
+    tenant_kwargs,
+)
 
 from .models import (
     Template,
@@ -62,11 +71,11 @@ from .serializers import (
 
 
 class TemplateViewSet(viewsets.ModelViewSet):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, FeaturePermission]
     serializer_class = TemplateSerializer
 
     def get_queryset(self):
-        queryset = Template.objects.filter(user=self.request.user)
+        queryset = Template.objects.filter(**tenant_kwargs(self.request.user))
         template_type = self.request.query_params.get("type")
         if template_type:
             queryset = queryset.filter(type=template_type)
@@ -101,14 +110,14 @@ class TemplateViewSet(viewsets.ModelViewSet):
         identity = None
         if identity_id:
             try:
-                identity = Identity.objects.get(id=identity_id, user=request.user)
+                identity = Identity.objects.get(id=identity_id, **tenant_kwargs(request.user))
             except Identity.DoesNotExist:
                 return Response(
                     {"error": "Selected identity not found"},
                     status=status.HTTP_404_NOT_FOUND,
                 )
         else:
-            identity = Identity.objects.filter(user=request.user).first()
+            identity = Identity.objects.filter(**tenant_kwargs(request.user)).first()
             if not identity:
                 return Response(
                     {"error": "No sender identity found. Please configure an SMTP/Brevo identity first."},
@@ -227,11 +236,11 @@ class TemplateViewSet(viewsets.ModelViewSet):
 
 
 class IdentityViewSet(viewsets.ModelViewSet):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, FeaturePermission]
     serializer_class = IdentitySerializer
 
     def get_queryset(self):
-        return Identity.objects.filter(user=self.request.user)
+        return Identity.objects.filter(**tenant_kwargs(self.request.user))
 
     def perform_create(self, serializer):
         serializer.save(user=self.request.user)
@@ -596,22 +605,22 @@ class IdentityViewSet(viewsets.ModelViewSet):
 
 
 class IdentityGroupViewSet(viewsets.ModelViewSet):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, FeaturePermission]
     serializer_class = IdentityGroupSerializer
 
     def get_queryset(self):
-        return IdentityGroup.objects.filter(user=self.request.user)
+        return IdentityGroup.objects.filter(**tenant_kwargs(self.request.user))
 
     def perform_create(self, serializer):
         serializer.save(user=self.request.user)
 
 
 class SavedCsvViewSet(viewsets.ModelViewSet):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, FeaturePermission]
     serializer_class = SavedCsvSerializer
 
     def get_queryset(self):
-        return SavedCsv.objects.filter(user=self.request.user)
+        return SavedCsv.objects.filter(**tenant_kwargs(self.request.user))
 
     def perform_create(self, serializer):
         serializer.save(user=self.request.user)
@@ -682,11 +691,11 @@ def health_check(req):
 
 
 class CampaignViewSet(viewsets.ModelViewSet):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, FeaturePermission]
     serializer_class = CampaignSerializer
 
     def get_queryset(self):
-        qs = Campaign.objects.filter(user=self.request.user)
+        qs = Campaign.objects.filter(**tenant_kwargs(self.request.user))
         if self.action == "list":
             qs = qs.annotate(
                 total_opened_annotated=models.Count("opens", distinct=True),
@@ -704,6 +713,24 @@ class CampaignViewSet(viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         serializer.save(user=self.request.user)
+
+    @action(detail=True, methods=["post"])
+    def resume(self, request, pk=None):
+        from accounts.tenant import mail_block_reason
+
+        campaign = self.get_object()
+        if campaign.status != "paused":
+            return Response({"error": "Only a paused campaign can be resumed."}, status=status.HTTP_400_BAD_REQUEST)
+        blocked = mail_block_reason(request.user)
+        if blocked:
+            return Response(
+                {"error": "This account cannot send right now, so the campaign stays paused."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        campaign.status = "running"
+        campaign.pause_reason = ""
+        campaign.save(update_fields=["status", "pause_reason", "updated_at"])
+        return Response({"status": "running"})
 
     @action(detail=True, methods=["get"])
     def logs(self, request, pk=None):
@@ -777,6 +804,17 @@ class CampaignViewSet(viewsets.ModelViewSet):
         detail=False, methods=["post"], parser_classes=[MultiPartParser, FormParser]
     )
     def send(self, request):
+        block = mail_block_reason(request.user)
+        if block == "cap":
+            return Response(
+                {"error": "Daily send limit for your plan is reached. Try again tomorrow."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        if block:
+            return Response(
+                {"error": "Your organization cannot send mail right now."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         name = request.data.get("name")
         template_id = request.data.get("templateId")
         identity_id = request.data.get("identityId")
@@ -807,7 +845,7 @@ class CampaignViewSet(viewsets.ModelViewSet):
             )
 
         # Pre-send checks: do not launch a campaign with a broken template.
-        template = Template.objects.filter(id=template_id, user=request.user).first()
+        template = Template.objects.filter(id=template_id, **tenant_kwargs(request.user)).first()
         if not template:
             return Response({"error": "Template not found"}, status=status.HTTP_404_NOT_FOUND)
         template_validation = validate_template_content(template.subject or "", template.body or "")
@@ -883,7 +921,7 @@ class CampaignViewSet(viewsets.ModelViewSet):
         )
 
         if saved_csv_id:
-            saved_csv = SavedCsv.objects.get(id=saved_csv_id, user=request.user)
+            saved_csv = SavedCsv.objects.get(id=saved_csv_id, **tenant_kwargs(request.user))
             decoded = saved_csv.csv_content
         else:
             raw_data = csv_file.read()
@@ -902,7 +940,7 @@ class CampaignViewSet(viewsets.ModelViewSet):
         # Load active suppressed emails for this user to ensure consent compliance
         suppressed_emails = {
             e.strip().lower()
-            for e in Suppression.objects.filter(user=request.user, is_active=True).values_list("email", flat=True)
+            for e in Suppression.objects.filter(**tenant_kwargs(request.user), is_active=True).values_list("email", flat=True)
         }
 
         # Per-account recipient cooldown. 0 disables it. allowRepeat is an explicit
@@ -913,7 +951,7 @@ class CampaignViewSet(viewsets.ModelViewSet):
             cutoff = timezone.now() - datetime.timedelta(days=cooldown_days)
             cooldown_emails = set(
                 RecipientSend.objects.filter(
-                    user=request.user, sent_at__gte=cutoff
+                    sent_at__gte=cutoff, **tenant_kwargs(request.user)
                 ).values_list("recipient", flat=True)
             )
 
@@ -999,14 +1037,14 @@ class CampaignViewSet(viewsets.ModelViewSet):
         # time. Any earlier scheduled/running campaign means this one is queued.
         preceding_campaign = (
             Campaign.objects.filter(
-                user=request.user, status__in=["scheduled", "running"]
+                status__in=["scheduled", "running"], **tenant_kwargs(request.user)
             )
             .exclude(id=campaign.id)
             .order_by("created_at", "id")
             .first()
         )
         running_campaign = (
-            Campaign.objects.filter(user=request.user, status="running")
+            Campaign.objects.filter(**tenant_kwargs(request.user), status="running")
             .exclude(id=campaign.id)
             .order_by("created_at", "id")
             .first()
@@ -1058,7 +1096,7 @@ class CampaignViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=["get"], url_path="active-status")
     def active_status(self, request):
         campaign = (
-            Campaign.objects.filter(user=request.user, status__in=["running", "scheduled"])
+            Campaign.objects.filter(**tenant_kwargs(request.user), status__in=["running", "scheduled"])
             .order_by("created_at", "id")
             .first()
         )
@@ -1183,15 +1221,15 @@ class LogViewSet(viewsets.ModelViewSet):
         return [IsAuthenticated()]
 
     def get_queryset(self):
-        return Log.objects.filter(campaign__user=self.request.user)
+        return Log.objects.filter(**tenant_kwargs(self.request.user, "campaign__user"))
 
 
 class SuppressionViewSet(viewsets.ModelViewSet):
     serializer_class = SuppressionSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, FeaturePermission]
 
     def get_queryset(self):
-        qs = Suppression.objects.filter(user=self.request.user)
+        qs = Suppression.objects.filter(**tenant_kwargs(self.request.user))
         email_query = self.request.query_params.get("email")
         if email_query:
             qs = qs.filter(email__icontains=email_query.strip())
@@ -1206,6 +1244,7 @@ POSTMARK_SPAMCHECK_URL = "https://spamcheck.postmarkapp.com/filter"
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+@guard("mail")
 def check_spam_score(request):
     template_id = request.data.get("template_id")
     identity_id = request.data.get("identity_id")
@@ -1217,7 +1256,7 @@ def check_spam_score(request):
 
     if template_id:
         try:
-            template = Template.objects.get(id=template_id, user=request.user)
+            template = Template.objects.get(id=template_id, **tenant_kwargs(request.user))
             body = template.body or ""
             subject = template.subject or ""
         except Template.DoesNotExist:
@@ -1232,7 +1271,7 @@ def check_spam_score(request):
     sender = request.user.email
     if identity_id:
         try:
-            identity = Identity.objects.get(id=identity_id, user=request.user)
+            identity = Identity.objects.get(id=identity_id, **tenant_kwargs(request.user))
             sender = identity.smtp_user
             if identity.smtp_from_name:
                 sender = f"{identity.smtp_from_name} <{identity.smtp_user}>"
@@ -1300,6 +1339,7 @@ def check_spam_score(request):
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+@guard("mail")
 def validate_template_view(request):
     """Run deterministic pre-send checks on a template.
 
@@ -1307,7 +1347,7 @@ def validate_template_view(request):
     """
     template_id = request.data.get("template_id")
     if template_id:
-        template = Template.objects.filter(id=template_id, user=request.user).first()
+        template = Template.objects.filter(id=template_id, **tenant_kwargs(request.user)).first()
         if not template:
             return Response({"error": "Template not found"}, status=status.HTTP_404_NOT_FOUND)
         subject = template.subject or ""
@@ -1345,6 +1385,7 @@ DISPOSABLE_DOMAINS = {
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+@guard("mail")
 def verify_emails(request):
     csv_file = request.FILES.get("csv")
     if not csv_file:
@@ -1425,6 +1466,7 @@ def verify_emails(request):
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+@guard("mail")
 def check_bounces(request):
     csv_file = request.FILES.get("csv")
     if not csv_file:
@@ -1458,7 +1500,7 @@ def check_bounces(request):
 
     # Find previously failed emails from this user's campaigns
     failed_emails = set()
-    user_campaigns = Campaign.objects.filter(user=request.user)
+    user_campaigns = Campaign.objects.filter(**tenant_kwargs(request.user))
     failed_logs = Log.objects.filter(
         campaign__in=user_campaigns,
         status="error"
@@ -1488,6 +1530,7 @@ def check_bounces(request):
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+@guard("mail")
 def scan_csv(request):
     try:
         return _scan_csv(request)
@@ -1506,7 +1549,7 @@ def _scan_csv(request):
         return Response({"error": "CSV file or saved CSV is required"}, status=status.HTTP_400_BAD_REQUEST)
 
     if saved_csv_id:
-        saved_csv = SavedCsv.objects.get(id=saved_csv_id, user=request.user)
+        saved_csv = SavedCsv.objects.get(id=saved_csv_id, **tenant_kwargs(request.user))
         decoded = saved_csv.csv_content
     else:
         raw_data = csv_file.read()
@@ -1536,7 +1579,7 @@ def _scan_csv(request):
         return Response({"error": "No email addresses found in CSV"}, status=status.HTTP_400_BAD_REQUEST)
 
     # Get all previously failed emails for this user
-    user_campaigns = Campaign.objects.filter(user=request.user)
+    user_campaigns = Campaign.objects.filter(**tenant_kwargs(request.user))
     failed_logs = Log.objects.filter(
         campaign__in=user_campaigns,
         status="error"
@@ -1546,7 +1589,7 @@ def _scan_csv(request):
     suppressed_emails = {
         e.strip().lower()
         for e in Suppression.objects.filter(
-            user=request.user, is_active=True
+            is_active=True, **tenant_kwargs(request.user)
         ).values_list("email", flat=True)
     }
 
@@ -1557,13 +1600,13 @@ def _scan_csv(request):
         cutoff = timezone.now() - datetime.timedelta(days=cooldown_days)
         cooldown_emails = set(
             RecipientSend.objects.filter(
-                user=request.user, sent_at__gte=cutoff
+                sent_at__gte=cutoff, **tenant_kwargs(request.user)
             ).values_list("recipient", flat=True)
         )
 
     active_campaign = (
         Campaign.objects.filter(
-            user=request.user, status__in=["scheduled", "running"]
+            status__in=["scheduled", "running"], **tenant_kwargs(request.user)
         )
         .order_by("created_at", "id")
         .first()
@@ -1798,6 +1841,8 @@ def public_unsubscribe(request, campaign_id, recipient):
         except Exception:
             pass
 
+    from campaigns.unsubscribe_links import unsubscribe_token_valid
+
     campaign = None
     try:
         campaign = Campaign.objects.select_related("user").get(id=campaign_id)
@@ -1805,8 +1850,12 @@ def public_unsubscribe(request, campaign_id, recipient):
     except Campaign.DoesNotExist:
         user = None
 
+    token_ok = bool(user) and unsubscribe_token_valid(request.GET.get("t", ""), campaign_id, clean_recipient)
+
     # Handle feedback submission or resubscribe request via POST
     if request.method == "POST":
+        if not token_ok:
+            return Response({"error": "This unsubscribe link is invalid or expired."}, status=status.HTTP_403_FORBIDDEN)
         action = request.data.get("action", "")
         feedback_reason = request.data.get("feedback_reason", "")
         feedback_text = request.data.get("feedback_text", "")
@@ -1844,25 +1893,15 @@ def public_unsubscribe(request, campaign_id, recipient):
 
         return Response({"status": "unsubscribed", "email": clean_recipient})
 
-    # GET Request: User clicked the link in email browser
-    if user and clean_recipient:
-        supp, _ = Suppression.objects.get_or_create(
-            user=user,
-            email=clean_recipient,
-            defaults={"reason": "unsubscribed", "campaign": campaign, "is_active": True},
+    if not token_ok:
+        return HttpResponse(
+            "<h1>Invalid unsubscribe link</h1><p>This link is missing a signature or has expired. Nothing was changed.</p>",
+            status=403,
+            content_type="text/html",
         )
-        if not supp.is_active:
-            supp.is_active = True
-            supp.save(update_fields=["is_active"])
-
-        # Cancel any pending contacts in active campaigns for this user
-        CampaignContact.objects.filter(
-            campaign__user=user,
-            recipient__iexact=clean_recipient,
-            status="pending",
-        ).update(status="failed")
 
     campaign_title = campaign.name if campaign else "this sender"
+    confirm_action = html_module.escape(request.get_full_path())
 
     html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -2033,8 +2072,11 @@ def public_unsubscribe(request, campaign_id, recipient):
 <body>
   <div class="card" id="mainCard">
     <div class="icon">✓</div>
-    <h1>You're Unsubscribed</h1>
-    <p class="subtitle">You will no longer receive marketing or cold outreach emails from <strong>{campaign_title}</strong>.</p>
+    <h1>Confirm unsubscribe</h1>
+    <p class="subtitle">This page does not unsubscribe you until you confirm. You will stop receiving mail from <strong>{campaign_title}</strong>.</p>
+    <form method="post" action="{confirm_action}">
+      <button type="submit" class="btn">Unsubscribe</button>
+    </form>
     <div class="email-badge">{clean_recipient}</div>
 
     <div class="feedback-box" id="feedbackSection">
@@ -2132,6 +2174,7 @@ def public_unsubscribe(request, campaign_id, recipient):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+@guard("mail")
 def get_analytics(request):
     user = request.user
     user_campaigns = Campaign.objects.filter(user=user)
@@ -2248,6 +2291,7 @@ def get_analytics(request):
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+@guard("ai")
 def ai_generate_email(request):
     """
     Generate cold/marketing email subject & body from reference using Laya + Llama
@@ -2269,11 +2313,11 @@ def ai_generate_email(request):
 
 
 class InboundConfigurationViewSet(viewsets.ModelViewSet):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, FeaturePermission]
     serializer_class = InboundConfigurationSerializer
 
     def get_queryset(self):
-        return InboundConfiguration.objects.filter(user=self.request.user)
+        return InboundConfiguration.objects.filter(**tenant_kwargs(self.request.user))
 
     def perform_create(self, serializer):
         import secrets
@@ -2282,12 +2326,12 @@ class InboundConfigurationViewSet(viewsets.ModelViewSet):
 
 
 class ReceivedEmailViewSet(viewsets.ModelViewSet):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, FeaturePermission]
     serializer_class = ReceivedEmailSerializer
     http_method_names = ["get", "patch", "delete"]
 
     def get_queryset(self):
-        queryset = ReceivedEmail.objects.filter(user=self.request.user)
+        queryset = ReceivedEmail.objects.filter(**tenant_kwargs(self.request.user))
         config_id = self.request.query_params.get("config_id")
         campaign_id = self.request.query_params.get("campaign_id")
         is_read = self.request.query_params.get("is_read")
@@ -2464,11 +2508,12 @@ def inbound_webhook(request, token):
 
 
 class CustomFormViewSet(viewsets.ModelViewSet):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, FeaturePermission]
+    required_feature = "ai"
     serializer_class = CustomFormSerializer
 
     def get_queryset(self):
-        return CustomForm.objects.filter(user=self.request.user)
+        return CustomForm.objects.filter(**tenant_kwargs(self.request.user))
 
     def perform_create(self, serializer):
         # Generate a unique readable shortcode e.g. {{form_xyz}}
@@ -2478,22 +2523,24 @@ class CustomFormViewSet(viewsets.ModelViewSet):
 
 
 class ChatbotScriptViewSet(viewsets.ModelViewSet):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, FeaturePermission]
+    required_feature = "ai"
     serializer_class = ChatbotScriptSerializer
 
     def get_queryset(self):
-        return ChatbotScript.objects.filter(user=self.request.user)
+        return ChatbotScript.objects.filter(**tenant_kwargs(self.request.user))
 
     def perform_create(self, serializer):
         serializer.save(user=self.request.user)
 
 
 class LandingPageViewSet(viewsets.ModelViewSet):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, FeaturePermission]
+    required_feature = "ai"
     serializer_class = LandingPageSerializer
 
     def get_queryset(self):
-        return LandingPage.objects.filter(user=self.request.user)
+        return LandingPage.objects.filter(**tenant_kwargs(self.request.user))
 
     def perform_create(self, serializer):
         import uuid
@@ -3699,6 +3746,7 @@ def public_landing_page_submit(request, slug):
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+@guard("scrape")
 def scrape_leads(request):
     """
     Endpoint to trigger live Bing Local / Maps lead extraction and website contact scraping.
@@ -3711,6 +3759,13 @@ def scrape_leads(request):
     location = request.data.get("location", "").strip()
     limit = int(request.data.get("limit", 50))
     offset = int(request.data.get("offset", 0))
+    try:
+        remaining = scrape_remaining(request.user)
+    except TenantDenied as exc:
+        return Response({"error": str(exc)}, status=exc.status_code)
+    if remaining <= 0:
+        return Response({"error": "Weekly scrape limit for your plan is reached."}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+    limit = min(limit, remaining)
     exclude_domains = request.data.get("exclude_domains", [])
 
     if not query:
@@ -3726,6 +3781,7 @@ def scrape_leads(request):
             offset=offset,
             exclude_domains=exclude_domains
         ))
+        consume_scrape(request.user, len(leads))
         return Response({
             "success": True,
             "total_found": len(leads),
@@ -3738,6 +3794,7 @@ def scrape_leads(request):
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+@guard("ai")
 def qualify_scraped_leads(request):
     """
     Separate Mechanism: Evaluates and qualifies scraped leads using Laya AI.
@@ -3802,6 +3859,7 @@ def qualify_scraped_leads(request):
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+@guard("scrape")
 def save_scraped_leads_to_csv(request):
     """
     Saves selected scraped leads directly into ReachEngine's SavedCSV collection.
@@ -3863,7 +3921,7 @@ def save_scraped_leads_to_csv(request):
     # Handle unique constraint per user & name
     base_name = name
     counter = 1
-    while SavedCsv.objects.filter(user=request.user, name=name).exists():
+    while SavedCsv.objects.filter(**tenant_kwargs(request.user), name=name).exists():
         name = f"{base_name} ({counter})"
         counter += 1
 
@@ -3886,6 +3944,7 @@ def save_scraped_leads_to_csv(request):
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+@guard("ai")
 def enrich_scraped_leads(request):
     """
     Free Apollo-Style Lead Enrichment Layer:

@@ -24,6 +24,7 @@ from django.db import close_old_connections, models
 from django.db.models import Q
 from django.utils import timezone
 
+from accounts.tenant import mail_block_reason, tenant_kwargs
 from campaigns.models import (
     Campaign,
     CampaignContact,
@@ -75,7 +76,7 @@ class Command(BaseCommand):
                 # FIFO: oldest campaign gets the account's send slot first.
                 campaigns = Campaign.objects.filter(
                     status__in=["scheduled", "running"]
-                ).order_by("created_at", "id")
+                ).select_related("user", "user__organization").order_by("created_at", "id")
 
                 for campaign in campaigns:
                     # Account-level concurrency: at most one running campaign per
@@ -169,6 +170,20 @@ class Command(BaseCommand):
                                 f"Scheduling error for campaign {campaign.id}: {str(e)}"
                             )
 
+                    block = mail_block_reason(campaign.user)
+                    if block in ("suspended", "inactive", "plan"):
+                        if campaign.status != "paused":
+                            campaign.status = "paused"
+                            campaign.save(update_fields=["status"])
+                            self.stdout.write(
+                                self.style.WARNING(
+                                    f"Paused {campaign.name}: organization cannot send ({block})."
+                                )
+                            )
+                        continue
+                    if block == "cap":
+                        continue
+
                     if is_within_window:
                         if campaign.status == "scheduled":
                             self.stdout.write(
@@ -218,6 +233,8 @@ class Command(BaseCommand):
         for contact in due_followups:
             campaign = contact.campaign
             recipient = contact.recipient
+            if mail_block_reason(campaign.user):
+                continue
 
             # Guardrail 1: Check if lead already replied in the meantime
             from campaigns.models import ReceivedEmail
@@ -233,7 +250,9 @@ class Command(BaseCommand):
                 continue
 
             # Guardrail 2: Check if recipient unsubscribed
-            if Suppression.objects.filter(user=campaign.user, email=recipient, is_active=True).exists():
+            if Suppression.objects.filter(
+                email=recipient, is_active=True, **tenant_kwargs(campaign.user)
+            ).exists():
                 contact.intent_followup_status = "cancelled"
                 contact.save(update_fields=["intent_followup_status", "updated_at"])
                 continue
@@ -425,7 +444,8 @@ class Command(BaseCommand):
                 auto_pause = getattr(user, "bounce_auto_pause", True)
                 if auto_pause and bounce_rate > threshold:
                     campaign.status = "paused"
-                    campaign.save(update_fields=["status"])
+                    campaign.pause_reason = "bounce"
+                    campaign.save(update_fields=["status", "pause_reason"])
                     alert_msg = (
                         f"🚨 Bounce Rate Alert: Campaign automatically paused! "
                         f"Bounce rate reached {bounce_rate:.1f}% (threshold: {threshold}%)."
@@ -473,7 +493,7 @@ class Command(BaseCommand):
 
         # 1. Suppression check: abort if recipient unsubscribed or suppressed
         if Suppression.objects.filter(
-            user=campaign.user, email=recipient_clean, is_active=True
+            email=recipient_clean, is_active=True, **tenant_kwargs(campaign.user)
         ).exists():
             return self._skip_contact(
                 campaign,
@@ -487,9 +507,9 @@ class Command(BaseCommand):
             cutoff = timezone.now() - datetime.timedelta(days=cooldown_days)
             previous = (
                 RecipientSend.objects.filter(
-                    user=campaign.user,
                     recipient=recipient_clean,
                     sent_at__gte=cutoff,
+                    **tenant_kwargs(campaign.user),
                 )
                 .order_by("-sent_at")
                 .first()
@@ -545,7 +565,8 @@ class Command(BaseCommand):
             base_url = "https://mailer.blueglobaltechnology.com"
 
         pixel_url = f"{base_url}/api/track/open/{campaign.id}/{contact.recipient}/"
-        unsub_url = f"{base_url}/api/unsubscribe/{campaign.id}/{contact.recipient}/"
+        from campaigns.unsubscribe_links import unsubscribe_url
+        unsub_url = unsubscribe_url(base_url, campaign.id, contact.recipient)
         pixel_tag = (
             f'<img src="{pixel_url}" width="1" height="1" alt="" style="display:none;width:1px;height:1px;border:0;"/>'
         )

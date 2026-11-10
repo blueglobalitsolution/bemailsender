@@ -27,6 +27,7 @@ interface Campaign {
   id: number;
   name: string;
   status: string;
+  pause_reason?: string;
   type?: string;
   total_sent: number;
   total_failed: number;
@@ -111,6 +112,23 @@ export default function Analytics() {
     const interval = setInterval(fetchDashboardData, 10000); // Auto-refresh every 10s
     return () => clearInterval(interval);
   }, []);
+
+  const handleResume = async (e: React.MouseEvent, id: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      const res = await apiFetch(`/api/campaigns/${id}/resume/`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        toast.success("Campaign resumed.");
+        fetchDashboardData();
+      } else {
+        toast.error(data.error || "Could not resume this campaign.");
+      }
+    } catch {
+      toast.error("Network error resuming campaign.");
+    }
+  };
 
   const handleDelete = (e: React.MouseEvent, id: number) => {
     e.preventDefault();
@@ -513,6 +531,15 @@ export default function Analytics() {
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
+                      {campaign.status === "paused" && (
+                        <button
+                          onClick={(e) => handleResume(e, campaign.id)}
+                          className="px-2 py-1 text-[10px] font-semibold bg-white text-[#161B1F] rounded cursor-pointer"
+                          title={campaign.pause_reason === "bounce" ? "Paused after a bounce spike" : "Resume sending"}
+                        >
+                          Resume
+                        </button>
+                      )}
                       <button 
                         onClick={(e) => handleDelete(e, campaign.id)}
                         className="p-1.5 bg-red-950/20 text-red-400 hover:bg-red-900/40 hover:text-white border border-red-900/30 rounded transition-all cursor-pointer"

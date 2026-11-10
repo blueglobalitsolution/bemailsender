@@ -7,6 +7,7 @@ from .views import (
     ForgotPasswordView,
     ResetPasswordView,
     MeView,
+    OnboardingView,
     TokenRefreshView,
     ChangePasswordView,
 )
@@ -21,4 +22,5 @@ urlpatterns = [
     path("change-password/", ChangePasswordView.as_view(), name="change-password"),
     path("refresh-token/", TokenRefreshView.as_view(), name="token_refresh"),
     path("me/", MeView.as_view(), name="me"),
+    path("onboarding/", OnboardingView.as_view(), name="onboarding"),
 ]

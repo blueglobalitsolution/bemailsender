@@ -4,12 +4,15 @@ import { LayoutDashboard, Wand2, FileText, LogOut, UserCircle, Database, Menu, X
 import { cn } from "../lib/utils";
 import Beams from "./Beams";
 import { apiFetch } from "../lib/api";
+import { useSession, type Capabilities } from "../context/SessionContext";
 
 import { ReachEngineLogo, ReachEngineLogoMark } from "./ReachEngineLogo";
 
-export default function DashboardLayout({ setAuth }: { setAuth: (auth: boolean) => void }) {
+export default function DashboardLayout() {
   const location = useLocation();
   const navigate = useNavigate();
+  const { user, signOut } = useSession();
+  const caps = user?.capabilities;
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(() => {
     return localStorage.getItem("sidebar_collapsed") === "true";
@@ -58,22 +61,21 @@ export default function DashboardLayout({ setAuth }: { setAuth: (auth: boolean) 
   }, [location.pathname]);
 
   const handleLogout = () => {
-    localStorage.removeItem("access_token");
-    setAuth(false);
+    signOut();
     navigate("/login");
   };
 
   const navItems = [
-    { name: "Analytics", path: "/analytics", icon: BarChart3 },
-    { name: "Automation Wizard", path: "/wizard", icon: Wand2 },
-    { name: "Inbound & Replies", path: "/inbox", icon: InboxIcon },
-    { name: "Find Leads", path: "/lead-scraper", icon: Compass },
-    { name: "Email Templates", path: "/templates", icon: FileText },
-    { name: "Landing Pages", path: "/landing-pages", icon: Globe },
-    { name: "AI Chatbot", path: "/chatbot", icon: Bot },
-    { name: "Connect Provider", path: "/identities", icon: Server },
-    { name: "Leads", path: "/saved-csvs", icon: Database },
-  ];
+    { name: "Analytics", path: "/analytics", icon: BarChart3, feature: "mail" as const },
+    { name: "Automation Wizard", path: "/wizard", icon: Wand2, feature: "mail" as const },
+    { name: "Inbound & Replies", path: "/inbox", icon: InboxIcon, feature: "mail" as const },
+    { name: "Find Leads", path: "/lead-scraper", icon: Compass, feature: "scrape" as const },
+    { name: "Email Templates", path: "/templates", icon: FileText, feature: "mail" as const },
+    { name: "Landing Pages", path: "/landing-pages", icon: Globe, feature: "ai" as const },
+    { name: "AI Chatbot", path: "/chatbot", icon: Bot, feature: "ai" as const },
+    { name: "Connect Provider", path: "/identities", icon: Server, feature: "mail" as const },
+    { name: "Leads", path: "/saved-csvs", icon: Database, feature: "mail" as const },
+  ].filter((item) => !item.feature || caps?.[item.feature as keyof Capabilities]);
 
   return (
     <div className="min-h-screen bg-[#161B1F] text-[#FFFFFF] font-sans flex flex-col md:flex-row relative">
@@ -98,7 +100,12 @@ export default function DashboardLayout({ setAuth }: { setAuth: (auth: boolean) 
           collapsed ? "justify-center px-2" : "justify-between px-6"
         )}>
           {!collapsed ? (
-            <ReachEngineLogo size={26} textSize="text-lg" />
+            <div>
+              <ReachEngineLogo size={26} textSize="text-lg" />
+              {user?.organization?.plan && (
+                <div className="text-[10px] uppercase tracking-wider text-[#8E9BA8]">{user.organization.plan}</div>
+              )}
+            </div>
           ) : (
             <div className="flex items-center justify-center p-1" title="ReachEngine">
               <ReachEngineLogoMark size={24} />
@@ -286,12 +293,14 @@ export default function DashboardLayout({ setAuth }: { setAuth: (auth: boolean) 
           <div className="flex items-center gap-3">
             {location.pathname === "/templates" && (
               <div className="flex items-center gap-2">
-                <button
-                  onClick={() => window.dispatchEvent(new CustomEvent("open-ai-modal"))}
-                  className="bg-[#222930] hover:bg-[#29323A] border border-[#2C353D] text-[#CBD5E1] hover:text-white font-medium text-xs px-3 py-2 rounded-md flex items-center gap-1.5 transition-all cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-amber-400" /> AI Writer
-                </button>
+                {caps?.ai && (
+                  <button
+                    onClick={() => window.dispatchEvent(new CustomEvent("open-ai-modal"))}
+                    className="bg-[#222930] hover:bg-[#29323A] border border-[#2C353D] text-[#CBD5E1] hover:text-white font-medium text-xs px-3 py-2 rounded-md flex items-center gap-1.5 transition-all cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-amber-400" /> AI Writer
+                  </button>
+                )}
                 <button
                   onClick={() => window.dispatchEvent(new CustomEvent("open-create-template-modal"))}
                   className="bg-white hover:bg-[#CBD5E1] text-[#161B1F] font-bold text-xs px-3.5 py-2 rounded-md flex items-center gap-1.5 transition-all cursor-pointer"
@@ -390,7 +399,7 @@ export default function DashboardLayout({ setAuth }: { setAuth: (auth: boolean) 
               </button>
             )}
 
-            {(location.pathname === "/analytics" || location.pathname === "/campaigns" || location.pathname === "/") && (
+            {caps?.mail && (location.pathname === "/analytics" || location.pathname === "/campaigns" || location.pathname === "/") && (
               <Link 
                 to="/wizard" 
                 className="bg-[#FFFFFF] hover:bg-[#CBD5E1] text-[#161B1F] font-bold rounded-md px-4 sm:px-5 py-2 text-xs flex items-center gap-1.5 transition-all cursor-pointer shrink-0"

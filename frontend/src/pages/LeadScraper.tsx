@@ -27,6 +27,7 @@ import {
   Check,
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
+import { useSession } from "../context/SessionContext";
 import { useToast } from "../components/Toast";
 
 interface ScrapedLead {
@@ -79,6 +80,8 @@ const BUSINESS_CATEGORIES = [
 
 export default function LeadScraper() {
   const toast = useToast();
+  const { user } = useSession();
+  const aiEnabled = Boolean(user?.capabilities?.ai);
 
   // Search form (Step 1: Scraper)
   const [selectedCategory, setSelectedCategory] = useState<string>("Dental Clinics & Dentists");
@@ -163,15 +166,30 @@ export default function LeadScraper() {
       setGmapsSessionId(sid);
 
       // Open companion popup window
-      const gmapsUrl = `https://www.google.com/maps/search/${encodeURIComponent(effectiveQuery + " " + location)}?bemailsender_session=${sid}`;
+      const apiBase = `${window.location.protocol}//${window.location.hostname}:8000`;
+      const gmapsUrl = `https://www.google.com/maps/search/${encodeURIComponent(effectiveQuery + " " + location)}?bemailsender_session=${sid}&bemailsender_api=${encodeURIComponent(apiBase)}`;
       const popup = window.open(
         gmapsUrl,
         "gmaps_companion_popup",
         "width=650,height=750,left=150,top=100"
       );
       gmapsPopupRef.current = popup;
+      if (!popup) {
+        toast.error("Chrome blocked the Maps window. Allow popups for this site, then search again.");
+        setSearching(false);
+        setGmapsProgress(null);
+        return;
+      }
 
-      toast.success("Google Maps companion popup opened! Scraping live...");
+      toast.success("Google Maps window opened. Leave it open while leads come in.");
+      window.setTimeout(() => {
+        setGmapsProgress((current) => {
+          if (current && current.count === 0) {
+            toast.error("No leads yet. In chrome://extensions, click Reload on Google Maps Leads Scraper, then search again.");
+          }
+          return current;
+        });
+      }, 20000);
 
       pollIntervalRef.current = setInterval(async () => {
         try {
@@ -663,6 +681,8 @@ export default function LeadScraper() {
               </div>
             )}
 
+            {aiEnabled && (
+            <>
             {/* Separate AI Qualification Action Button */}
             <button
               type="button"
@@ -704,6 +724,8 @@ export default function LeadScraper() {
                 </>
               )}
             </button>
+            </>
+            )}
 
             {/* Save to CSV Button */}
             <button

@@ -18,11 +18,21 @@
             const urlParams = new URLSearchParams(window.location.search);
             const sid = urlParams.get('bemailsender_session') || localStorage.getItem('bemailsender_session_id');
             if (sid) {
-              origFetch('http://localhost:8000/api/gmaps/collect/', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ sessionId: sid, raw: textData, enrich: false })
-              }).catch(() => {});
+              localStorage.setItem('bemailsender_session_id', sid);
+              const fromQuery = urlParams.get('bemailsender_api');
+              const bases = [];
+              if (fromQuery) bases.push(fromQuery.replace(/\/$/, ''));
+              bases.push('http://127.0.0.1:8000', 'http://localhost:8000');
+              const body = JSON.stringify({ sessionId: sid, raw: textData, enrich: false });
+              const send = function (index) {
+                if (index >= bases.length) return;
+                origFetch(bases[index] + '/api/gmaps/collect/', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: body
+                }).catch(function () { send(index + 1); });
+              };
+              send(0);
             }
           } catch(e) {}
         }

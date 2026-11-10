@@ -233,6 +233,7 @@ class CampaignListSerializer(serializers.ModelSerializer):
             "id",
             "name",
             "status",
+            "pause_reason",
             "type",
             "total_sent",
             "total_failed",

@@ -2,12 +2,41 @@ from rest_framework import serializers
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 
+from .models import Organization
+from .plans import capabilities_for
+
 User = get_user_model()
+
+
+class OrganizationSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Organization
+        fields = [
+            "id",
+            "name",
+            "website",
+            "phone",
+            "address",
+            "country",
+            "use_case",
+            "expected_monthly_volume",
+            "requested_plan",
+            "plan",
+            "status",
+            "onboarding_completed",
+            "custom_limits",
+            "weekly_scrape_used",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = fields
 
 
 class UserSerializer(serializers.ModelSerializer):
     full_name = serializers.SerializerMethodField(read_only=True)
     name = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    organization = OrganizationSerializer(read_only=True)
+    capabilities = serializers.SerializerMethodField(read_only=True)
 
     def get_full_name(self, obj):
         name = f"{obj.first_name} {obj.last_name}".strip()
@@ -23,6 +52,9 @@ class UserSerializer(serializers.ModelSerializer):
             "last_name",
             "full_name",
             "name",
+            "role",
+            "organization",
+            "capabilities",
             "company_name",
             "recipient_cooldown_days",
             "schedule_days",
@@ -36,7 +68,10 @@ class UserSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "created_at", "updated_at"]
+        read_only_fields = ["id", "role", "organization", "capabilities", "created_at", "updated_at"]
+
+    def get_capabilities(self, obj):
+        return capabilities_for(obj.organization)
 
     def validate_email(self, value):
         user = self.instance

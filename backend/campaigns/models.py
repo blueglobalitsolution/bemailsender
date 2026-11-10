@@ -112,6 +112,7 @@ class Campaign(models.Model):
     )
     name = models.CharField(max_length=255)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="draft")
+    pause_reason = models.CharField(max_length=20, blank=True, default="")
     type = models.CharField(max_length=20, choices=TYPE_CHOICES, default="email")
     delay_ms = models.IntegerField(default=45000)
     use_gemini = models.BooleanField(default=False)
@@ -454,7 +455,13 @@ class FormSubmission(models.Model):
         ordering = ["-submitted_at"]
 
     def __str__(self):
-        return f"Submission for {self.form.name} at {self.submitted_at}"
+        if self.form_id:
+            source = self.form.name
+        elif self.landing_page_id:
+            source = self.landing_page.title
+        else:
+            source = "chat"
+        return f"Submission for {source} at {self.submitted_at}"
 
 
 class Suppression(models.Model):

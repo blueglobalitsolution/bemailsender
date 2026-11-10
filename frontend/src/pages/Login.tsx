@@ -4,8 +4,10 @@ import { Mail, Lock, ArrowRight, Eye, EyeOff } from "lucide-react";
 import { getApiUrl } from "../lib/api";
 import Beams from "../components/Beams";
 import { ReachEngineLogoMark } from "../components/ReachEngineLogo";
+import { homeFor, useSession } from "../context/SessionContext";
 
-export default function Login({ setAuth }: { setAuth: (auth: boolean) => void }) {
+export default function Login() {
+  const { signIn } = useSession();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -24,9 +26,17 @@ export default function Login({ setAuth }: { setAuth: (auth: boolean) => void })
       });
       const data = await res.json();
       if (res.ok) {
-        localStorage.setItem("access_token", data.access);
-        setAuth(true);
-        navigate("/campaigns");
+        if (data.user?.role === "super_admin") {
+          await fetch(getApiUrl("/api/auth/logout/"), {
+            method: "POST",
+            headers: { Authorization: `Bearer ${data.access}` },
+            credentials: "include",
+          });
+          setError("This sign-in is for mail accounts. Super Admin uses the control console.");
+          return;
+        }
+        signIn(data.access, data.user);
+        navigate(homeFor(data.user));
       } else {
         // Extract error message from Django REST response
         if (data.error) {
@@ -133,6 +143,12 @@ export default function Login({ setAuth }: { setAuth: (auth: boolean) => void })
             Sign In <ArrowRight className="w-4 h-4" />
           </button>
         </form>
+        <p className="mt-8 text-center text-sm text-[#8E9BA8]">
+          New here? <Link to="/register" className="text-white hover:underline ml-1 font-semibold">Create an account</Link>
+        </p>
+        <p className="mt-3 text-center text-sm text-[#8E9BA8]">
+          Managing accounts? <Link to="/platform/login" className="text-white hover:underline ml-1 font-semibold">Control console</Link>
+        </p>
       </div>
     </div>
   );

@@ -110,6 +110,33 @@ body {
   box-shadow: none !important;
 }
 
+.control-console input:not([type="checkbox"]):not([type="radio"]),
+.control-console select,
+.control-console textarea {
+  background: #101614 !important;
+  border-color: #31443a !important;
+  color: #f4f7f4 !important;
+}
+
+.control-console input:not([type="checkbox"]):not([type="radio"]):focus,
+.control-console select:focus,
+.control-console textarea:focus {
+  border-color: #d7b072 !important;
+  background: #101614 !important;
+}
+
+.control-console button.console-btn {
+  background-color: #d7b072 !important;
+  border-color: #d7b072 !important;
+  color: #1a140c !important;
+}
+
+.control-console button.console-btn:hover {
+  background-color: #e6c48a !important;
+  border-color: #e6c48a !important;
+  color: #1a140c !important;
+}
+
 /* Secondary Surface Buttons (Matte Surface) */
 .btn-secondary, .skeuo-btn {
   position: relative;

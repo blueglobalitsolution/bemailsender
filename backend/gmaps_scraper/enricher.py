@@ -6,6 +6,8 @@ Asynchronously crawls websites to discover verified emails and social media link
 import asyncio
 import re
 from typing import Any, Dict, List, Set
+import ipaddress
+import socket
 from urllib.parse import urljoin, urlparse
 import httpx
 from bs4 import BeautifulSoup
@@ -39,6 +41,64 @@ def is_valid_email(email: str) -> bool:
     return bool(EMAIL_REGEX.match(email))
 
 
+def _is_public_ip(ip: ipaddress._BaseAddress) -> bool:
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    return bool(ip.is_global)
+
+
+def is_public_http_url(target_url: str) -> bool:
+    """True only for http(s) hosts that resolve entirely to public addresses."""
+    try:
+        parsed = urlparse(target_url)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+        return False
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith(".local") or host.endswith(".internal"):
+        return False
+    try:
+        addresses = [ipaddress.ip_address(host)]
+    except ValueError:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except socket.gaierror:
+            return False
+        addresses = []
+        for info in infos:
+            try:
+                addresses.append(ipaddress.ip_address(info[4][0]))
+            except ValueError:
+                return False
+    return bool(addresses) and all(_is_public_ip(ip) for ip in addresses)
+
+
+async def _get_public(client: httpx.AsyncClient, target_url: str, hops: int = 0):
+    if hops > 2 or not is_public_http_url(target_url):
+        return None
+    res = await client.get(
+        target_url,
+        timeout=6.0,
+        follow_redirects=False,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            ),
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        },
+    )
+    if res.status_code in (301, 302, 303, 307, 308):
+        location = res.headers.get("location")
+        if not location:
+            return None
+        return await _get_public(client, urljoin(str(res.url), location), hops + 1)
+    return res
+
+
 async def crawl_url(client: httpx.AsyncClient, target_url: str) -> Dict[str, Any]:
     """Crawls a single URL and extracts emails and social profiles."""
     result: Dict[str, Any] = {
@@ -47,19 +107,8 @@ async def crawl_url(client: httpx.AsyncClient, target_url: str) -> Dict[str, Any
     }
 
     try:
-        res = await client.get(
-            target_url,
-            timeout=6.0,
-            follow_redirects=True,
-            headers={
-                "User-Agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-                ),
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            },
-        )
-        if res.status_code >= 400:
+        res = await _get_public(client, target_url)
+        if res is None or res.status_code >= 400:
             return result
 
         html = res.text
@@ -110,6 +159,10 @@ async def enrich_single_lead(client: httpx.AsyncClient, lead: Dict[str, Any]) ->
 
     if not (website.startswith("http://") or website.startswith("https://")):
         website = f"https://{website}"
+    if not is_public_http_url(website):
+        lead["email"] = ""
+        lead["all_emails"] = []
+        return lead
 
     parsed = urlparse(website)
     cache_key = parsed.netloc.replace("www.", "")
@@ -162,7 +215,7 @@ async def enrich_leads_batch(leads: List[Dict[str, Any]], concurrency: int = 10)
         return []
 
     limits = httpx.Limits(max_keepalive_connections=20, max_connections=concurrency)
-    async with httpx.AsyncClient(limits=limits, verify=False) as client:
+    async with httpx.AsyncClient(limits=limits, verify=True) as client:
         tasks = [enrich_single_lead(client, lead) for lead in leads]
         return await asyncio.gather(*tasks)
 

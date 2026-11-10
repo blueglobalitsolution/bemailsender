@@ -32,6 +32,16 @@
     {
       "matches": [
         "https://www.google.com/maps/*",
+        "https://www.google.co.in/maps/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://www.google.com/maps/*",
         "https://www.google.ad/maps/*",
         "https://www.google.ae/maps/*",
         "https://www.google.ac/maps/*",

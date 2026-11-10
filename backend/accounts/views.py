@@ -2,6 +2,7 @@ from rest_framework import status, generics, serializers
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework_simplejwt.tokens import RefreshToken
+from .tokens import issue_refresh
 from django.contrib.auth import authenticate, get_user_model
 from django.contrib.auth.tokens import default_token_generator
 from django.core.mail import send_mail
@@ -9,6 +10,8 @@ from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode
 from django.utils.encoding import force_bytes, force_str
 from django.db import models
 from django.conf import settings
+from .models import Organization
+from .plans import PLAN_ORDER, package_catalog
 from .serializers import (
     UserSerializer,
     RegisterSerializer,
@@ -30,8 +33,12 @@ class RegisterView(generics.CreateAPIView):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
+        org = Organization.objects.create(name="", plan="basic", requested_plan="basic", status="pending")
+        user.organization = org
+        user.role = "admin"
+        user.save(update_fields=["organization", "role"])
 
-        refresh = RefreshToken.for_user(user)
+        refresh = issue_refresh(user)
         response = Response(
             {
                 "access": str(refresh.access_token),
@@ -63,8 +70,12 @@ class LoginView(generics.GenericAPIView):
 
         # Look up user by email or username
         try:
-            user_obj = User.objects.filter(models.Q(email__iexact=email) | models.Q(username__iexact=email)).first()
-            if user_obj and user_obj.check_password(password):
+            user_obj = (
+                User.objects.select_related("organization")
+                .filter(models.Q(email__iexact=email) | models.Q(username__iexact=email))
+                .first()
+            )
+            if user_obj and user_obj.is_active and user_obj.check_password(password):
                 user = user_obj
             else:
                 user = None
@@ -76,7 +87,7 @@ class LoginView(generics.GenericAPIView):
                 {"error": "Invalid credentials"}, status=status.HTTP_401_UNAUTHORIZED
             )
 
-        refresh = RefreshToken.for_user(user)
+        refresh = issue_refresh(user)
         response = Response(
             {
                 "access": str(refresh.access_token),
@@ -173,6 +184,15 @@ class TokenRefreshView(generics.GenericAPIView):
 
         try:
             refresh = RefreshToken(refresh_token)
+            user_id = refresh.get("user_id")
+            account = User.objects.filter(pk=user_id, is_active=True).first()
+            version = int(getattr(account, "jwt_token_version", 1) or 1) if account else 1
+            token_version = refresh.get("tv")
+            if not account or (version > 1 and (token_version is None or int(token_version) != version)):
+                return Response(
+                    {"error": "Invalid or expired refresh token"},
+                    status=status.HTTP_401_UNAUTHORIZED,
+                )
             return Response({"access": str(refresh.access_token)})
         except Exception:
             return Response(
@@ -229,4 +249,75 @@ class MeView(generics.RetrieveUpdateAPIView):
     serializer_class = UserSerializer
 
     def get_object(self):
-        return self.request.user
+        return User.objects.select_related("organization").get(pk=self.request.user.pk)
+
+
+class OnboardingView(generics.GenericAPIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        user = User.objects.select_related("organization").get(pk=request.user.pk)
+        if user.role == "super_admin" or user.organization_id is None:
+            return Response({"error": "This account does not onboard."}, status=status.HTTP_400_BAD_REQUEST)
+        if user.role != "admin":
+            return Response({"error": "Only the account admin can complete onboarding."}, status=status.HTTP_403_FORBIDDEN)
+
+        org = user.organization
+        data = request.data
+        if "name" in data:
+            org.name = str(data.get("name") or "").strip()[:255]
+        if "website" in data:
+            org.website = str(data.get("website") or "").strip()[:255]
+        if "phone" in data:
+            org.phone = str(data.get("phone") or "").strip()[:50]
+        if "address" in data:
+            org.address = str(data.get("address") or "").strip()
+        if "country" in data:
+            org.country = str(data.get("country") or "").strip()[:100]
+        if "use_case" in data:
+            org.use_case = str(data.get("use_case") or "").strip()
+        if "expected_monthly_volume" in data and data.get("expected_monthly_volume") not in (None, ""):
+            try:
+                org.expected_monthly_volume = max(0, int(data.get("expected_monthly_volume")))
+            except (TypeError, ValueError):
+                return Response({"error": "Expected monthly volume must be a number."}, status=status.HTTP_400_BAD_REQUEST)
+        if "requested_plan" in data:
+            plan = str(data.get("requested_plan") or "").strip().lower()
+            if plan not in PLAN_ORDER:
+                return Response({"error": "Unknown package."}, status=status.HTTP_400_BAD_REQUEST)
+            org.requested_plan = plan
+
+        complete = str(data.get("complete", "")).lower() in ("1", "true", "yes")
+        if complete:
+            missing = []
+            if not org.name:
+                missing.append("company name")
+            if not org.address:
+                missing.append("postal address")
+            if not org.country:
+                missing.append("country")
+            if not org.requested_plan:
+                missing.append("package")
+            if missing:
+                return Response(
+                    {"error": "Missing " + ", ".join(missing) + "."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            org.onboarding_completed = True
+            if org.status == "active" and org.plan == "basic" and org.requested_plan == "basic" and not org.approved_at:
+                # A brand new signup stays pending until Super Admin approves.
+                org.status = "pending"
+            user.company_name = org.name
+            user.company_address = org.address
+            user.save(update_fields=["company_name", "company_address"])
+
+        org.save()
+        user.organization = org
+        return Response(UserSerializer(user).data)
+
+
+class PlanCatalogView(generics.GenericAPIView):
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        return Response({"packages": package_catalog()})

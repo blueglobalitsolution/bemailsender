@@ -7,7 +7,9 @@ import json
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
+
+from accounts.tenant import FeaturePermission, TenantDenied, consume_scrape, scrape_remaining
 
 from .enricher import run_enrichment_sync
 from .parser import parse_gmaps_response
@@ -15,7 +17,8 @@ from .session_manager import create_session, get_session, stop_session
 
 
 class GmapsStartSessionView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated, FeaturePermission]
+    required_feature = "scrape"
     """
     POST /api/gmaps/start/
     Starts a new live scraping session.
@@ -24,8 +27,22 @@ class GmapsStartSessionView(APIView):
 
     def post(self, request):
         query = request.data.get("query", "").strip()
-        target_count = 50  # Hardcoded to 50 leads cap for Google Maps scraper
+        try:
+            remaining = scrape_remaining(request.user)
+        except TenantDenied as exc:
+            return Response({"error": str(exc)}, status=exc.status_code)
+        if remaining <= 0:
+            return Response(
+                {"error": "Weekly scrape limit for your plan is reached."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        try:
+            requested = int(request.data.get("targetCount") or 50)
+        except (TypeError, ValueError):
+            requested = 50
+        target_count = max(1, min(50, remaining, requested))
         session = create_session(query=query, target_count=target_count)
+        consume_scrape(request.user, target_count)
         return Response(
             {
                 "success": True,
@@ -54,11 +71,15 @@ class GmapsCollectView(APIView):
     def post(self, request):
         session_id = request.data.get("sessionId")
         session = get_session(session_id) if session_id else None
+        if not session or not session.is_active:
+            return Response(
+                {"error": "An active scrape session is required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         raw_payload = request.data.get("data") or request.data.get("raw")
-        auto_enrich = request.data.get("enrich", True)
 
-        # 1. Parse payload if raw
+        # 1. Parse payload if raw. Collect never fetches websites.
         parsed_leads = []
         if isinstance(raw_payload, list) and raw_payload and isinstance(raw_payload[0], dict) and "name" in raw_payload[0]:
             # Already parsed leads
@@ -74,23 +95,9 @@ class GmapsCollectView(APIView):
             else:
                 parsed_leads = parse_gmaps_response(raw_payload)
 
-        # 2. Optional immediate enrichment for newly found websites
-        if auto_enrich and parsed_leads:
-            try:
-                parsed_leads = run_enrichment_sync(parsed_leads, concurrency=8)
-            except Exception as e:
-                # Still keep leads even if enrichment had timeouts
-                pass
-
-        # 3. Add to session if active
-        added_count = 0
-        total_count = len(parsed_leads)
-        is_active = False
-
-        if session:
-            added_count = session.add_leads(parsed_leads)
-            total_count = len(session.leads_map)
-            is_active = session.is_active
+        added_count = session.add_leads(parsed_leads)
+        total_count = len(session.leads_map)
+        is_active = session.is_active
 
         return Response(
             {
@@ -105,7 +112,8 @@ class GmapsCollectView(APIView):
 
 
 class GmapsStreamView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated, FeaturePermission]
+    required_feature = "scrape"
     """
     GET /api/gmaps/stream/<session_id>/
     Polls the real-time status of the current scraping session.
@@ -123,7 +131,8 @@ class GmapsStreamView(APIView):
 
 
 class GmapsEnrichView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated, FeaturePermission]
+    required_feature = "ai"
     """
     POST /api/gmaps/enrich/
     Enriches a list of leads with emails & social media handles on demand.
@@ -140,7 +149,8 @@ class GmapsEnrichView(APIView):
 
 
 class GmapsStopSessionView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated, FeaturePermission]
+    required_feature = "scrape"
     """
     POST /api/gmaps/stop/<session_id>/
     Gracefully stops the active scraping session.

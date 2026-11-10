@@ -4,8 +4,10 @@ import { Mail, Lock, ArrowRight, UserPlus } from "lucide-react";
 import { getApiUrl } from "../lib/api";
 import Beams from "../components/Beams";
 import { ReachEngineLogoMark } from "../components/ReachEngineLogo";
+import { homeFor, useSession } from "../context/SessionContext";
 
-export default function Register({ setAuth }: { setAuth: (auth: boolean) => void }) {
+export default function Register() {
+  const { signIn } = useSession();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -25,9 +27,8 @@ export default function Register({ setAuth }: { setAuth: (auth: boolean) => void
       if (res.ok) {
         // Auto-login since backend now returns tokens
         if (data.access) {
-          localStorage.setItem("access_token", data.access);
-          setAuth(true);
-          navigate("/campaigns");
+          signIn(data.access, data.user);
+          navigate(homeFor(data.user));
         } else {
           navigate("/login");
         }

@@ -42,6 +42,8 @@ class ScrapingSession:
         self.updated_at = time.time()
         if len(self.leads_map) >= self.target_count:
             self.is_active = False
+        if getattr(self, "_persist", None):
+            self._persist(self)
 
         return added
 
@@ -60,12 +62,68 @@ class ScrapingSession:
         }
 
 
+def _db_model():
+    try:
+        from django.apps import apps
+        if not apps.ready:
+            return None
+        from .models import GmapsSession
+        return GmapsSession
+    except Exception:
+        return None
+
+
+def _from_row(row) -> ScrapingSession:
+    session = ScrapingSession(row.session_id, query=row.query, target_count=row.target_count)
+    session.created_at = row.created_at.timestamp()
+    session.updated_at = row.updated_at.timestamp()
+    session.is_active = row.is_active
+    session.leads_map = {}
+    session.seen_names = set(row.seen_names or [])
+    for lead in row.leads or []:
+        name = (lead.get("name") or "").strip()
+        place_id = lead.get("placeId") or ""
+        key = place_id if place_id else name.lower()
+        if key:
+            session.leads_map[key] = lead
+    session._row_id = row.pk
+
+    def persist(current: ScrapingSession):
+        Model = _db_model()
+        if Model is None:
+            return
+        from django.db import transaction
+        from django.utils import timezone as dj_timezone
+        with transaction.atomic():
+            locked = Model.objects.select_for_update().get(pk=current._row_id)
+            locked.leads = list(current.leads_map.values())
+            locked.seen_names = list(current.seen_names)
+            locked.is_active = current.is_active
+            locked.updated_at = dj_timezone.now()
+            locked.save(update_fields=["leads", "seen_names", "is_active", "updated_at"])
+
+    session._persist = persist
+    return session
+
+
 class SessionManager:
     _sessions: Dict[str, ScrapingSession] = {}
 
     @classmethod
     def create_session(cls, query: str = "", target_count: int = 50) -> ScrapingSession:
         session_id = str(uuid.uuid4())[:8]
+        Model = _db_model()
+        if Model is not None:
+            cls._cleanup_old_sessions()
+            row = Model.objects.create(
+                session_id=session_id,
+                query=query[:500],
+                target_count=target_count,
+                leads=[],
+                seen_names=[],
+                is_active=True,
+            )
+            return _from_row(row)
         session = ScrapingSession(session_id, query=query, target_count=target_count)
         cls._sessions[session_id] = session
         cls._cleanup_old_sessions()
@@ -73,6 +131,15 @@ class SessionManager:
 
     @classmethod
     def get_session(cls, session_id: str) -> Optional[ScrapingSession]:
+        Model = _db_model()
+        if Model is not None:
+            row = Model.objects.filter(session_id=session_id).first()
+            if row is None:
+                return None
+            if time.time() - row.created_at.timestamp() > 10800:
+                row.delete()
+                return None
+            return _from_row(row)
         return cls._sessions.get(session_id)
 
     @classmethod
@@ -81,11 +148,19 @@ class SessionManager:
         if session:
             session.is_active = False
             session.updated_at = time.time()
+            if getattr(session, "_persist", None):
+                session._persist(session)
         return session
 
     @classmethod
     def _cleanup_old_sessions(cls):
         """Removes sessions older than 3 hours."""
+        Model = _db_model()
+        if Model is not None:
+            from datetime import timedelta
+            from django.utils import timezone as dj_timezone
+            Model.objects.filter(created_at__lt=dj_timezone.now() - timedelta(hours=3)).delete()
+            return
         now = time.time()
         expired = [sid for sid, s in cls._sessions.items() if now - s.created_at > 10800]
         for sid in expired:
