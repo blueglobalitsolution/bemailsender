@@ -23,7 +23,8 @@
   "description": "__MSG_extensionDescription__",
   "permissions": [
     "storage",
-    "identity"
+    "identity",
+    "scripting"
   ],
   "background": {
     "service_worker": "background.5fadff2f.js"
@@ -35,9 +36,10 @@
         "https://www.google.co.in/maps/*"
       ],
       "js": [
-        "bridge.js"
+        "injected/inject.js"
       ],
-      "run_at": "document_start"
+      "run_at": "document_start",
+      "world": "MAIN"
     },
     {
       "matches": [

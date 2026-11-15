@@ -20,9 +20,10 @@
             if (sid) {
               localStorage.setItem('bemailsender_session_id', sid);
               const fromQuery = urlParams.get('bemailsender_api');
-              const bases = [];
-              if (fromQuery) bases.push(fromQuery.replace(/\/$/, ''));
-              bases.push('http://127.0.0.1:8000', 'http://localhost:8000');
+              const bases = ['http://127.0.0.1:8000', 'http://localhost:8000'];
+              if (fromQuery && (fromQuery.indexOf('https://') === 0 || fromQuery.indexOf('http://127.0.0.1') === 0 || fromQuery.indexOf('http://localhost') === 0)) {
+                bases.unshift(fromQuery.replace(/\/$/, ''));
+              }
               const body = JSON.stringify({ sessionId: sid, raw: textData, enrich: false });
               const send = function (index) {
                 if (index >= bases.length) return;

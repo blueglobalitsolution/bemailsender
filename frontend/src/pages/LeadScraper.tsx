@@ -182,14 +182,6 @@ export default function LeadScraper() {
       }
 
       toast.success("Google Maps window opened. Leave it open while leads come in.");
-      window.setTimeout(() => {
-        setGmapsProgress((current) => {
-          if (current && current.count === 0) {
-            toast.error("No leads yet. In chrome://extensions, click Reload on Google Maps Leads Scraper, then search again.");
-          }
-          return current;
-        });
-      }, 20000);
 
       pollIntervalRef.current = setInterval(async () => {
         try {

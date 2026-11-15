@@ -25,6 +25,49 @@ from django.db.models import Q
 from django.utils import timezone
 
 from accounts.tenant import mail_block_reason, tenant_kwargs
+
+
+def is_hard_bounce(message: str) -> bool:
+    """True only when the address itself is rejected, not when the mailbox is full or a policy blocked the send."""
+    text = (message or "").lower()
+    soft_markers = (
+        "552",
+        "554",
+        "4.2.2",
+        "5.2.2",
+        "5.7.1",
+        "mailbox full",
+        "over quota",
+        "quota exceeded",
+        "insufficient storage",
+        "try again",
+        "temporar",
+        "greylist",
+        "graylist",
+        "rate limit",
+        "too many",
+        "policy",
+        "spam",
+        "blocked",
+    )
+    if any(marker in text for marker in soft_markers):
+        return False
+    hard_markers = (
+        "5.1.1",
+        "5.1.2",
+        "5.1.3",
+        "5.1.6",
+        "5.1.10",
+        "user unknown",
+        "user not found",
+        "no such user",
+        "mailbox not found",
+        "recipient address rejected",
+        "invalid recipient",
+        "does not exist",
+        "undeliverable address",
+    )
+    return any(marker in text for marker in hard_markers)
 from campaigns.models import (
     Campaign,
     CampaignContact,
@@ -392,24 +435,7 @@ class Command(BaseCommand):
                 status="error",
                 message=f"Attempt {contact.attempts}: {err_msg}",
             )
-            # Auto-suppress on Hard Bounce or invalid recipient errors
-            err_lower = err_msg.lower()
-            hard_bounce_triggers = [
-                "550",
-                "user unknown",
-                "user not found",
-                "mailbox unavailable",
-                "mailbox not found",
-                "recipient address rejected",
-                "no such user",
-                "does not exist",
-                "invalid recipient",
-                "551",
-                "552",
-                "553",
-                "554",
-            ]
-            if any(trigger in err_lower for trigger in hard_bounce_triggers):
+            if is_hard_bounce(err_msg):
                 clean_r = contact.recipient.strip().lower()
                 Suppression.objects.update_or_create(
                     user=campaign.user,
