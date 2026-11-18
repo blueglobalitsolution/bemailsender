@@ -715,22 +715,43 @@ class CampaignViewSet(viewsets.ModelViewSet):
         serializer.save(user=self.request.user)
 
     @action(detail=True, methods=["post"])
+    def pause(self, request, pk=None):
+        campaign = self.get_object()
+        if campaign.status not in ("running", "scheduled"):
+            return Response(
+                {"error": "Only running or scheduled campaigns can be paused."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        campaign.status = "paused"
+        campaign.pause_reason = "manual"
+        campaign.save(update_fields=["status", "pause_reason", "updated_at"])
+        return Response({"status": "paused", "pause_reason": "manual"})
+
+    @action(detail=True, methods=["post"])
     def resume(self, request, pk=None):
         from accounts.tenant import mail_block_reason
 
         campaign = self.get_object()
-        if campaign.status != "paused":
-            return Response({"error": "Only a paused campaign can be resumed."}, status=status.HTTP_400_BAD_REQUEST)
+        if campaign.status not in ("paused", "failed"):
+            return Response(
+                {"error": "Only a paused or failed campaign can be resumed or retried."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         blocked = mail_block_reason(request.user)
         if blocked:
             return Response(
-                {"error": "This account cannot send right now, so the campaign stays paused."},
+                {"error": "This account cannot send right now, so the campaign cannot be resumed."},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        campaign.status = "running"
+
+        # If retrying a failed campaign, reset failed contacts so worker can re-attempt them
+        if campaign.status == "failed":
+            campaign.contacts.filter(status="failed").update(status="pending", attempts=0)
+
+        campaign.status = "scheduled"
         campaign.pause_reason = ""
         campaign.save(update_fields=["status", "pause_reason", "updated_at"])
-        return Response({"status": "running"})
+        return Response({"status": "scheduled"})
 
     @action(detail=True, methods=["get"])
     def logs(self, request, pk=None):
@@ -3874,22 +3895,15 @@ def save_scraped_leads_to_csv(request):
     if not leads or not isinstance(leads, list):
         return Response({"error": "No leads provided to save."}, status=status.HTTP_400_BAD_REQUEST)
 
-    # Prepare standard CSV content with Decision Maker & Enrichment intelligence
+    # Exactly 7 clean fields requested by user
     columns = [
         "business_name",
-        "decision_maker_name",
-        "decision_maker_title",
         "email",
-        "linkedin_url",
-        "company_size",
-        "industry",
-        "technologies",
-        "email_pattern",
+        "phone",
         "website",
-        "domain",
-        "description",
-        "qualification_status",
-        "qualification_score"
+        "full_address",
+        "linkedin_url",
+        "decision_maker_name"
     ]
     output = io.StringIO()
     writer = csv.writer(output)
@@ -3897,22 +3911,25 @@ def save_scraped_leads_to_csv(request):
 
     valid_rows = 0
     for lead in leads:
-        tech_str = ", ".join(lead.get("technologies", [])) if isinstance(lead.get("technologies"), list) else lead.get("technologies", "")
+        # Extract phone and clean full address
+        phone = lead.get("phone", "")
+        full_addr = lead.get("fullAddress", "") or lead.get("about_text", "") or lead.get("description", "")
+        if not phone and "Phone: " in full_addr:
+            try:
+                phone = full_addr.split("Phone: ")[1].split("|")[0].strip()
+            except Exception:
+                pass
+        if " | Phone:" in full_addr:
+            full_addr = full_addr.split(" | Phone:")[0].strip()
+
         writer.writerow([
             lead.get("name", ""),
-            lead.get("decision_maker_name", ""),
-            lead.get("decision_maker_title", ""),
             lead.get("email", ""),
-            lead.get("linkedin_url", ""),
-            lead.get("company_size", ""),
-            lead.get("industry", ""),
-            tech_str,
-            lead.get("email_pattern", ""),
+            phone,
             lead.get("website", ""),
-            lead.get("domain", ""),
-            lead.get("description", "").replace("\n", " "),
-            lead.get("qualification_status", ""),
-            lead.get("qualification_score", ""),
+            full_addr.replace("\n", " "),
+            lead.get("linkedin_url", "") or lead.get("linkedin", ""),
+            lead.get("decision_maker_name", ""),
         ])
         valid_rows += 1
 

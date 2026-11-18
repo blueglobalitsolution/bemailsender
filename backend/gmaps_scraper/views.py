@@ -99,6 +99,25 @@ class GmapsCollectView(APIView):
         total_count = len(session.leads_map)
         is_active = session.is_active
 
+        # Auto-enrich leads in background thread (extract emails, LinkedIn, decision maker names)
+        if added_count > 0:
+            def bg_enrich_task(sess):
+                try:
+                    leads_to_enrich = [l for l in sess.get_leads() if not l.get("is_enriched")]
+                    if leads_to_enrich:
+                        enriched_results = run_enrichment_sync(leads_to_enrich, concurrency=10)
+                        for enl in enriched_results:
+                            key = enl.get("placeId") or (enl.get("name") or "").lower()
+                            if key in sess.leads_map:
+                                sess.leads_map[key].update(enl)
+                        if getattr(sess, "_persist", None):
+                            sess._persist(sess)
+                except Exception as e:
+                    pass
+
+            import threading
+            threading.Thread(target=bg_enrich_task, args=(session,), daemon=True).start()
+
         return Response(
             {
                 "success": True,

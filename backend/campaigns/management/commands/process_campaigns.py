@@ -383,18 +383,51 @@ class Command(BaseCommand):
                 campaign=campaign, status="failed", attempts__lt=3
             ).count()
             if pending == 0 and retryable == 0:
-                if campaign.status != "completed":
-                    campaign.status = "completed"
-                    campaign.save()
-                    self.stdout.write(
-                        self.style.SUCCESS(f"Campaign completed: {campaign.name}")
-                    )
+                total_contacts = campaign.contacts.count()
+                total_sent = campaign.total_sent
+                total_failed = campaign.total_failed or campaign.contacts.filter(status="failed").count()
+
+                # If campaign had contacts, but 0 were sent and all failed -> transition to 'failed'
+                if total_contacts > 0 and total_sent == 0 and total_failed > 0:
+                    if campaign.status != "failed":
+                        campaign.status = "failed"
+                        campaign.pause_reason = "all_failed"
+                        campaign.save(update_fields=["status", "pause_reason", "updated_at"])
+                        self.stdout.write(
+                            self.style.ERROR(
+                                f"Campaign failed (0 sent, {total_failed} failed): {campaign.name}"
+                            )
+                        )
+                else:
+                    if campaign.status != "completed":
+                        campaign.status = "completed"
+                        campaign.save(update_fields=["status", "updated_at"])
+                        self.stdout.write(
+                            self.style.SUCCESS(f"Campaign completed: {campaign.name}")
+                        )
+            return False
+
+        # Guard against fatal campaign configuration errors before processing contacts
+        if not campaign.template:
+            campaign.status = "failed"
+            campaign.pause_reason = "missing_template"
+            campaign.save(update_fields=["status", "pause_reason", "updated_at"])
+            self.stderr.write(
+                f"Campaign {campaign.name} failed: Template is missing or deleted"
+            )
+            return False
+
+        if not campaign.identity and not campaign.identity_group:
+            campaign.status = "failed"
+            campaign.pause_reason = "missing_identity"
+            campaign.save(update_fields=["status", "pause_reason", "updated_at"])
+            self.stderr.write(
+                f"Campaign {campaign.name} failed: No sender identity or group assigned"
+            )
             return False
 
         try:
             template = campaign.template
-            if not template:
-                raise Exception("Template missing")
 
             # Parse contact data for merge tags
             data = (

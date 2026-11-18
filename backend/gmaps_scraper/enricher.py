@@ -100,10 +100,11 @@ async def _get_public(client: httpx.AsyncClient, target_url: str, hops: int = 0)
 
 
 async def crawl_url(client: httpx.AsyncClient, target_url: str) -> Dict[str, Any]:
-    """Crawls a single URL and extracts emails and social profiles."""
+    """Crawls a single URL and extracts emails, social profiles, and decision maker names."""
     result: Dict[str, Any] = {
         "emails": set(),
-        "socials": {}
+        "socials": {},
+        "decision_makers": []
     }
 
     try:
@@ -122,16 +123,18 @@ async def crawl_url(client: httpx.AsyncClient, target_url: str) -> Dict[str, Any
                 if is_valid_email(clean):
                     result["emails"].add(clean.lower())
 
-            # 2. Check social links
+            # 2. Check social links (LinkedIn company or personal profile)
             lower_href = href.lower()
-            if "facebook.com/" in lower_href and "/sharer" not in lower_href and "facebook" not in result["socials"]:
+            if "linkedin.com/in/" in lower_href and "linkedin" not in result["socials"]:
+                result["socials"]["linkedin"] = href
+            elif "linkedin.com/company/" in lower_href and "linkedin" not in result["socials"]:
+                result["socials"]["linkedin"] = href
+            elif "facebook.com/" in lower_href and "/sharer" not in lower_href and "facebook" not in result["socials"]:
                 result["socials"]["facebook"] = href
             elif "instagram.com/" in lower_href and "instagram" not in result["socials"]:
                 result["socials"]["instagram"] = href
             elif ("twitter.com/" in lower_href or "x.com/" in lower_href) and "/share" not in lower_href and "twitter" not in result["socials"]:
                 result["socials"]["twitter"] = href
-            elif "linkedin.com/company/" in lower_href and "linkedin" not in result["socials"]:
-                result["socials"]["linkedin"] = href
             elif "youtube.com/" in lower_href and "youtube" not in result["socials"]:
                 result["socials"]["youtube"] = href
 
@@ -139,6 +142,22 @@ async def crawl_url(client: httpx.AsyncClient, target_url: str) -> Dict[str, Any
         for em in EMAIL_REGEX.findall(html):
             if is_valid_email(em):
                 result["emails"].add(em.lower())
+
+        # 4. Extract Decision Maker Name (Doctors, Founders, Owners)
+        text_content = soup.get_text(separator=" ", strip=True)
+        # Match "Dr. First Last" or "Dr First Last"
+        doc_matches = re.findall(r'\b(?:Dr\.?|Dr\s+)([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\b', text_content)
+        for d in doc_matches:
+            clean_d = "Dr. " + d.strip()
+            if clean_d not in result["decision_makers"] and len(clean_d.split()) <= 4:
+                result["decision_makers"].append(clean_d)
+
+        # Match "Founder: First Last" or "Owner: First Last"
+        lead_matches = re.findall(r'\b(?:Founder|Co-Founder|Owner|Director|CEO)[:\s]+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\b', text_content)
+        for lm in lead_matches:
+            clean_lm = lm.strip()
+            if clean_lm not in result["decision_makers"] and len(clean_lm.split()) <= 4:
+                result["decision_makers"].append(clean_lm)
 
     except Exception:
         # Non-fatal if target domain fails to load or times out
@@ -176,20 +195,30 @@ async def enrich_single_lead(client: httpx.AsyncClient, lead: Dict[str, Any]) ->
     scraped = await crawl_url(client, website)
 
     # 2. If no email found on homepage, crawl /contact or /about
-    if not scraped["emails"]:
+    if not scraped["emails"] or not scraped.get("decision_makers"):
         origin = f"{parsed.scheme}://{parsed.netloc}"
         for subpath in ["/contact", "/contact-us", "/about", "/about-us"]:
             contact_url = urljoin(origin, subpath)
             sub_res = await crawl_url(client, contact_url)
             scraped["emails"].update(sub_res["emails"])
+            for dm in sub_res.get("decision_makers", []):
+                if dm not in scraped.setdefault("decision_makers", []):
+                    scraped["decision_makers"].append(dm)
             for soc_k, soc_v in sub_res["socials"].items():
                 if soc_k not in scraped["socials"]:
                     scraped["socials"][soc_k] = soc_v
-            if scraped["emails"]:
+            if scraped["emails"] and scraped.get("decision_makers"):
                 break
 
     all_emails = sorted(list(scraped["emails"]))
     primary_email = all_emails[0] if all_emails else ""
+    dm_name = scraped.get("decision_makers", [""])[0] if scraped.get("decision_makers") else ""
+
+    # Check if business name itself contains doctor or owner name
+    if not dm_name:
+        b_name = lead.get("name", "")
+        if b_name.lower().startswith("dr.") or b_name.lower().startswith("dr "):
+            dm_name = b_name.split("-")[0].split("|")[0].strip()
 
     enriched_data = {
         "email": primary_email,
@@ -198,7 +227,9 @@ async def enrich_single_lead(client: httpx.AsyncClient, lead: Dict[str, Any]) ->
         "instagram": scraped["socials"].get("instagram", ""),
         "twitter": scraped["socials"].get("twitter", ""),
         "linkedin": scraped["socials"].get("linkedin", ""),
+        "linkedin_url": scraped["socials"].get("linkedin", ""),
         "youtube": scraped["socials"].get("youtube", ""),
+        "decision_maker_name": dm_name,
         "is_enriched": True,
     }
 

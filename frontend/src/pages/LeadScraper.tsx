@@ -83,12 +83,12 @@ export default function LeadScraper() {
   const { user } = useSession();
   const aiEnabled = Boolean(user?.capabilities?.ai);
 
-  // Search form (Step 1: Scraper)
   const [selectedCategory, setSelectedCategory] = useState<string>("Dental Clinics & Dentists");
   const [query, setQuery] = useState("Dentist");
   const [isCustomCategory, setIsCustomCategory] = useState(false);
   const [location, setLocation] = useState("");
   const [searching, setSearching] = useState(false);
+  const [showExtensionHelp, setShowExtensionHelp] = useState(false);
   const [gmapsSessionId, setGmapsSessionId] = useState<string | null>(null);
   const [gmapsProgress, setGmapsProgress] = useState<{ count: number; target: number } | null>(null);
   const gmapsPopupRef = React.useRef<Window | null>(null);
@@ -166,7 +166,7 @@ export default function LeadScraper() {
       setGmapsSessionId(sid);
 
       // Open companion popup window
-      const apiBase = `${window.location.protocol}//${window.location.hostname}:8000`;
+      const apiBase = `${window.location.origin}`;
       const gmapsUrl = `https://www.google.com/maps/search/${encodeURIComponent(effectiveQuery + " " + location)}?bemailsender_session=${sid}&bemailsender_api=${encodeURIComponent(apiBase)}`;
       const popup = window.open(
         gmapsUrl,
@@ -203,8 +203,11 @@ export default function LeadScraper() {
             about_text: l.fullAddress,
             is_enriched: l.is_enriched || !!l.email,
             technologies: l.categories || [],
-            linkedin_url: l.linkedin,
-            twitter_url: l.twitter,
+            linkedin_url: l.linkedin_url || l.linkedin || "",
+            twitter_url: l.twitter || "",
+            decision_maker_name: l.decision_maker_name || "",
+            phone: l.phone || "",
+            fullAddress: l.fullAddress || "",
             summary: l.fullAddress,
           }));
 
@@ -233,7 +236,7 @@ export default function LeadScraper() {
     }
   };
 
-  // Step 1: Initial Search - Starts Google Maps Scraper
+  // Step 1: Initial Search - Starts Google Maps Live Scraper
   const handleSearch = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const effectiveQuery = getEffectiveQuery();
@@ -464,14 +467,99 @@ export default function LeadScraper() {
       <div className="bg-[#1C2227] border border-[#2C353D] rounded-2xl p-6 shadow-xl relative overflow-hidden">
         
         {/* Scraper Header */}
-        <div className="flex items-center justify-between pb-4 mb-4 border-b border-[#2C353D]">
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-4 border-b border-[#2C353D]">
+          <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shadow-sm">
               <Navigation className="w-3.5 h-3.5" />
-              Google Maps Live Scraper
+              <span>Google Maps Live Scraper</span>
             </div>
+            <span className="text-xs text-[#8E9BA8]">Real-time verified local businesses, ratings & websites</span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <a
+              href="/reachengine-gmaps-scraper.zip"
+              download="reachengine-gmaps-scraper.zip"
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-[#222B32] hover:bg-[#2A353E] text-white border border-[#3A4752] transition-all shadow-sm"
+              title="Download companion extension"
+            >
+              <Download className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Download Extension</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => setShowExtensionHelp(true)}
+              className="px-2.5 py-1.5 rounded-xl text-xs font-medium text-[#8E9BA8] hover:text-white bg-[#161B1F] border border-[#2C353D] transition-all"
+            >
+              How to setup?
+            </button>
           </div>
         </div>
+
+        {/* Extension Setup Guide Modal */}
+        {showExtensionHelp && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+            <div className="bg-[#1C2227] border border-[#2C353D] rounded-2xl max-w-lg w-full p-6 shadow-2xl relative">
+              <div className="flex items-center justify-between pb-3 mb-4 border-b border-[#2C353D]">
+                <div className="flex items-center gap-2">
+                  <Navigation className="w-5 h-5 text-emerald-400" />
+                  <h3 className="text-base font-bold text-white">Google Maps Extension Setup (15 Seconds)</h3>
+                </div>
+                <button
+                  onClick={() => setShowExtensionHelp(false)}
+                  className="text-[#8E9BA8] hover:text-white text-lg font-bold px-2 py-1"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <p className="text-xs text-[#94A3B8] mb-4">
+                To scrape leads from Google Maps on a new computer or laptop, follow these simple one-time steps:
+              </p>
+
+              <div className="space-y-3 mb-5 text-xs text-[#CBD5E1]">
+                <div className="flex items-start gap-3 p-3 bg-[#161B1F] rounded-xl border border-[#2C353D]">
+                  <span className="w-5 h-5 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-bold text-xs shrink-0">1</span>
+                  <div>
+                    <strong className="text-white">Download & Unzip:</strong> Click the button below to download <code className="text-emerald-300 bg-black/40 px-1 py-0.5 rounded">reachengine-gmaps-scraper.zip</code> and extract it to a folder on your computer.
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-3 p-3 bg-[#161B1F] rounded-xl border border-[#2C353D]">
+                  <span className="w-5 h-5 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-bold text-xs shrink-0">2</span>
+                  <div>
+                    <strong className="text-white">Open Chrome Extensions:</strong> In Chrome's address bar, navigate to <code className="text-emerald-300 bg-black/40 px-1 py-0.5 rounded">chrome://extensions</code> and turn ON <strong className="text-white">Developer mode</strong> in the top-right corner.
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-3 p-3 bg-[#161B1F] rounded-xl border border-[#2C353D]">
+                  <span className="w-5 h-5 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-bold text-xs shrink-0">3</span>
+                  <div>
+                    <strong className="text-white">Load Unpacked:</strong> Click the <strong className="text-white">Load unpacked</strong> button in the top-left corner and select the extracted folder. You're all set!
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-3 border-t border-[#2C353D]">
+                <a
+                  href="/reachengine-gmaps-scraper.zip"
+                  download="reachengine-gmaps-scraper.zip"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-500 text-black hover:bg-emerald-400 transition-all font-bold"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Download ZIP Now</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setShowExtensionHelp(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-medium text-white bg-[#222B32] hover:bg-[#2A353E]"
+                >
+                  Got It
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Live Scraping Progress Banner */}
         {gmapsProgress && (

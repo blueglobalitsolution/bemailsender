@@ -132,7 +132,17 @@ export default function Campaigns() {
               >
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
-                    <div className={`w-2.5 h-2.5 shrink-0 rounded-full ${campaign.status === 'running' ? 'bg-[#CBD5E1] animate-pulse' : 'bg-emerald-500'}`} />
+                    <div className={`w-2.5 h-2.5 shrink-0 rounded-full ${
+                      campaign.status === 'running' 
+                        ? 'bg-[#CBD5E1] animate-pulse' 
+                        : campaign.status === 'failed'
+                        ? 'bg-rose-500'
+                        : campaign.status === 'paused'
+                        ? 'bg-yellow-400'
+                        : campaign.status === 'scheduled'
+                        ? 'bg-amber-400'
+                        : 'bg-emerald-500'
+                    }`} />
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="font-serif text-lg sm:text-xl text-white group-hover:text-[#CBD5E1] transition-colors truncate">{campaign.name}</h3>
@@ -181,6 +191,10 @@ export default function Campaigns() {
                           ? 'bg-white/10 text-white border-white/20' 
                           : campaign.status === 'scheduled'
                           ? 'bg-amber-950/30 text-amber-400 border-amber-800/40'
+                          : campaign.status === 'failed'
+                          ? 'bg-rose-950/30 text-rose-400 border-rose-800/40'
+                          : campaign.status === 'paused'
+                          ? 'bg-yellow-950/30 text-yellow-400 border-yellow-800/40'
                           : 'bg-emerald-950/30 text-emerald-400 border-emerald-800/40'
                       }`}>
                         {campaign.status}
