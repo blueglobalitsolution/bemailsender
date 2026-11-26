@@ -21,6 +21,9 @@ import {
   Save,
   Check,
   Languages,
+  Cpu,
+  Terminal,
+  Zap,
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
 import { useToast } from "../components/Toast";
@@ -126,6 +129,21 @@ export default function Settings() {
         if (data.bounce_auto_pause !== undefined) {
           setBounceAutoPause(data.bounce_auto_pause);
         }
+
+        if (data.ai_model) {
+          setAiModel(data.ai_model);
+          setTestModel(data.ai_model);
+        }
+        if (data.ai_variant) {
+          setAiVariant(data.ai_variant);
+          setTestVariant(data.ai_variant);
+        }
+        if (data.ai_temperature !== undefined) {
+          setAiTemperature(Number(data.ai_temperature));
+        }
+        if (data.ai_custom_instructions !== undefined) {
+          setAiCustomInstructions(data.ai_custom_instructions);
+        }
       }
     } catch (err) {
       console.error(err);
@@ -137,7 +155,81 @@ export default function Settings() {
 
   useEffect(() => {
     loadUserData();
+    fetchAiModels();
   }, []);
+
+  const fetchAiModels = async () => {
+    setLoadingModels(true);
+    try {
+      const res = await apiFetch("/api/ai/models/");
+      if (res.ok) {
+        const data = await res.json();
+        setOpencodeAvailable(Boolean(data.available));
+        if (data.models) setOpencodeModels(data.models);
+        if (data.variants) setOpencodeVariants(data.variants);
+        if (data.default_model && !aiModel) setAiModel(data.default_model);
+        if (data.default_variant && !aiVariant) setAiVariant(data.default_variant);
+      }
+    } catch (e) {
+      console.debug("Failed to fetch AI models", e);
+    } finally {
+      setLoadingModels(false);
+    }
+  };
+
+  const handleSaveAiSettings = async () => {
+    try {
+      setSavingAiSettings(true);
+      const res = await apiFetch("/api/auth/me/", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ai_model: aiModel,
+          ai_variant: aiVariant,
+          ai_temperature: aiTemperature,
+          ai_custom_instructions: aiCustomInstructions,
+        }),
+      });
+      if (res.ok) {
+        toast.success("AI Configuration & Variation saved permanently!");
+      } else {
+        toast.error("Failed to save AI configuration.");
+      }
+    } catch (e: any) {
+      toast.error(e.message || "Failed to save AI configuration");
+    } finally {
+      setSavingAiSettings(false);
+    }
+  };
+
+  const handleTestOpenCode = async () => {
+    if (!testPrompt.trim()) return;
+    setTestingAi(true);
+    setTestResult("");
+    try {
+      const res = await apiFetch("/api/ai/generate-email/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reference: testPrompt.trim(),
+          model: testModel,
+          variant: testVariant,
+          tone: "conversational",
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setTestResult(`[Engine: ${data.engine || "OpenCode"}]\nSubject: ${data.subject}\n\n${data.body}`);
+        toast.success("OpenCode responded successfully!");
+      } else {
+        toast.error("Failed to execute OpenCode test prompt.");
+      }
+    } catch (e: any) {
+      toast.error(e.message || "OpenCode test error");
+    } finally {
+      setTestingAi(false);
+    }
+  };
 
   useEffect(() => {
     const handleGlobalSave = () => {

@@ -2310,25 +2310,64 @@ def get_analytics(request):
     })
 
 
+AI_VARIANTS = [
+    {"id": "standard", "name": "Standard (Balanced)", "description": "Balanced tone and standard creativity"},
+    {"id": "fast", "name": "Fast & Concise", "description": "Ultra-short, high-speed, direct to point"},
+    {"id": "creative", "name": "Creative & Persuasive", "description": "Psychological hooks and high-converting storytelling"},
+    {"id": "thinking", "name": "Deep Thinking (Reasoning)", "description": "Step-by-step reasoning via OpenCode --thinking mode"},
+    {"id": "precise", "name": "Precise & Analytical", "description": "High data fidelity and strict formatting"},
+]
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def get_ai_models(request):
+    """
+    List available AI models and variations detected via OpenCode engine.
+    """
+    from .services.opencode_service import OpenCodeService
+    from accounts.models import PlatformAISetting
+    platform_settings = PlatformAISetting.get_settings()
+    is_avail = OpenCodeService.is_available()
+    models_list = OpenCodeService.list_models()
+    return Response({
+        "available": is_avail,
+        "provider": "OpenCode",
+        "default_model": platform_settings.model or "auto",
+        "default_variant": platform_settings.variant or "standard",
+        "temperature": platform_settings.temperature,
+        "custom_instructions": platform_settings.custom_instructions,
+        "models": models_list,
+        "variants": AI_VARIANTS
+    }, status=status.HTTP_200_OK)
+
+
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 @guard("ai")
 def ai_generate_email(request):
     """
-    Generate cold/marketing email subject & body from reference using Laya + Llama
+    Generate cold/marketing email subject & body from reference using OpenCode / AI Engine.
+    Configured and controlled globally by Super Admin.
     """
     reference = request.data.get("reference", "").strip()
     if not reference:
         return Response({"error": "Reference text or rough notes are required."}, status=status.HTTP_400_BAD_REQUEST)
 
     tone = request.data.get("tone", "auto")
-    instruction = request.data.get("instruction", "").strip()
+    from accounts.models import PlatformAISetting
+    platform_settings = PlatformAISetting.get_settings()
+
+    model = request.data.get("model") or platform_settings.model or "auto"
+    variant = request.data.get("variant") or platform_settings.variant or "standard"
+    instruction = request.data.get("instruction", "").strip() or platform_settings.custom_instructions
 
     from .services.laya_service import LayaAIService
     result = LayaAIService.generate_email_from_reference(
         reference=reference,
         requested_tone=tone,
-        custom_instruction=instruction
+        custom_instruction=instruction,
+        model=model,
+        variant=variant
     )
     return Response(result, status=status.HTTP_200_OK)
 

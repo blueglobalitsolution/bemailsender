@@ -25,6 +25,7 @@ import PlatformMailboxes from "./pages/platform/PlatformMailboxes";
 import PlatformPackages from "./pages/platform/PlatformPackages";
 import PlatformAccount from "./pages/platform/PlatformAccount";
 import PlatformQuality from "./pages/platform/PlatformQuality";
+import PlatformAIEngine from "./pages/platform/PlatformAIEngine";
 import UpgradeNotice from "./components/UpgradeNotice";
 import { ToastProvider } from "./components/Toast";
 import { TooltipLanguageProvider } from "./context/TooltipLanguageContext";
@@ -54,6 +55,7 @@ function AppRoutes() {
           <Route path="mailboxes" element={<PlatformMailboxes />} />
           <Route path="packages" element={<PlatformPackages />} />
           <Route path="quality" element={<PlatformQuality />} />
+          <Route path="ai" element={<PlatformAIEngine />} />
         </Route>
       )}
 

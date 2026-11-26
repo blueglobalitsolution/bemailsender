@@ -2,6 +2,7 @@ import requests
 import json
 import logging
 from django.conf import settings
+from .opencode_service import OpenCodeService
 
 logger = logging.getLogger(__name__)
 
@@ -9,9 +10,17 @@ class LayaAIService:
     @staticmethod
     def predict_decision(state: str, question: str, options: list, fallback: str = None) -> str:
         """
-        Sends structured classification request to Laya (/predict).
-        Tries local endpoint first, then remote endpoint, with a fast fallback.
+        Sends structured classification request.
+        Tries OpenCode first, then local/remote endpoints, with a fast fallback.
         """
+        if OpenCodeService.is_available():
+            try:
+                opencode_choice = OpenCodeService.predict_decision(state, question, options, fallback=None)
+                if opencode_choice and opencode_choice in options:
+                    return opencode_choice
+            except Exception as e:
+                logger.debug("OpenCode predict_decision failed: %s", e)
+
         api_key = getattr(settings, "LAYA_API_KEY", "5e32cdb0b828536dcabf517d42f63865")
         headers = {
             "Authorization": f"Bearer {api_key}",
@@ -41,17 +50,25 @@ class LayaAIService:
         return fallback or (options[0] if options else "unknown")
 
     @staticmethod
-    def generate_email_completion(prompt: str, model: str = "lfm2.5-1.2b", max_tokens: int = 400) -> str:
+    def generate_email_completion(prompt: str, model: str = None, max_tokens: int = 400) -> str:
         """
-        Calls Llama endpoint (/v1/chat/completions) to generate email copy.
+        Generates completion using OpenCode first, then local/remote LLaMA endpoints.
         """
+        if OpenCodeService.is_available():
+            try:
+                opencode_resp = OpenCodeService.generate_completion(prompt, model=model, max_tokens=max_tokens)
+                if opencode_resp and len(opencode_resp.strip()) > 5:
+                    return opencode_resp.strip()
+            except Exception as e:
+                logger.debug("OpenCode generate_email_completion failed: %s", e)
+
         api_key = getattr(settings, "LAYA_API_KEY", "5e32cdb0b828536dcabf517d42f63865")
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json"
         }
         payload = {
-            "model": model,
+            "model": model or "lfm2.5-1.2b",
             "messages": [
                 {
                     "role": "system",
@@ -114,6 +131,17 @@ class LayaAIService:
 
         messages.append({"role": "user", "content": user_message.strip()})
 
+        # Try OpenCode first for real-time chatbot response
+        if OpenCodeService.is_available():
+            try:
+                chat_context = "\n".join([f"{m['role'].capitalize()}: {m['content']}" for m in messages[1:]])
+                chat_prompt = f"{system_content}\n\nChat Conversation:\n{chat_context}\n\nAssistant Response:"
+                opencode_reply = OpenCodeService.generate_completion(chat_prompt, max_tokens=250)
+                if opencode_reply and len(opencode_reply.strip()) > 5:
+                    return opencode_reply.strip()
+            except Exception as e:
+                logger.debug("OpenCode chatbot failed: %s", e)
+
         payload = {
             "model": "lfm2.5-1.2b",
             "messages": messages,
@@ -144,14 +172,14 @@ class LayaAIService:
         return f"Thanks for asking, {name_prefix}! Based on our details: {script_snippet or 'Our team has received your note and will follow up shortly with full details.'}"
 
     @classmethod
-    def generate_email_from_reference(cls, reference: str, requested_tone: str = "auto", custom_instruction: str = "") -> dict:
+    def generate_email_from_reference(cls, reference: str, requested_tone: str = "auto", custom_instruction: str = "", model: str = "auto", variant: str = "standard") -> dict:
         """
         Two-stage AI workflow:
-        Stage 1: Laya classifies target style, audience, and intent.
-        Stage 2: Llama generates high-converting Subject Line & Body.
+        Stage 1: Classifies target style, audience, and intent.
+        Stage 2: Generates high-converting Subject Line & Body via OpenCode (or fallback).
         Includes a resilient template synthesis fallback if models are offline.
         """
-        # 1. Decision via Laya
+        # 1. Decision via OpenCode / Laya
         intent_options = ["cold_outreach", "follow_up", "promotional_offer", "newsletter", "re_engagement"]
         detected_intent = cls.predict_decision(
             state=reference,
@@ -168,7 +196,7 @@ class LayaAIService:
             fallback="conversational"
         )
 
-        # 2. Generation via Llama
+        # 2. Generation via OpenCode / LLaMA
         gen_prompt = (
             f"REFERENCE MATERIAL / NOTES:\n{reference}\n\n"
             f"EMAIL TYPE: {detected_intent}\n"
@@ -180,7 +208,18 @@ class LayaAIService:
             "Format your answer cleanly with SUBJECT: and BODY: tags."
         )
 
-        ai_generated_text = cls.generate_email_completion(gen_prompt, max_tokens=450)
+        if OpenCodeService.is_available():
+            ai_generated_text = OpenCodeService.generate_completion(
+                gen_prompt,
+                model=model,
+                variant=variant,
+                max_tokens=450
+            )
+        else:
+            ai_generated_text = cls.generate_email_completion(gen_prompt, model=model, max_tokens=450)
+
+        variant_tag = f"#{variant}" if variant and variant != "standard" else ""
+        engine_name = f"OpenCode ({model}{variant_tag})" if (OpenCodeService.is_available() and ai_generated_text) else "laya+llama"
 
         if ai_generated_text and "BODY:" in ai_generated_text.upper():
             # Parse AI output
@@ -204,14 +243,14 @@ class LayaAIService:
                 "tone": detected_tone,
                 "subject": final_subject,
                 "body": final_body,
-                "engine": "laya+llama"
+                "engine": engine_name
             }
 
         # 3. Intelligent fallback generator (if server is booting/timing out)
         fallback_data = cls._generate_smart_fallback(reference, detected_intent, detected_tone, custom_instruction)
         fallback_data["detected_intent"] = detected_intent
         fallback_data["tone"] = detected_tone
-        fallback_data["engine"] = "laya_heuristic"
+        fallback_data["engine"] = "smart_heuristic"
         return fallback_data
 
     @staticmethod

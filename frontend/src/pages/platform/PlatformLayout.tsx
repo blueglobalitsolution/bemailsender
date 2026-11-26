@@ -1,5 +1,5 @@
 import { Link, Outlet, useLocation } from "react-router-dom";
-import { Building2, LayoutDashboard, Mail, ShieldCheck, Tags } from "lucide-react";
+import { Building2, LayoutDashboard, Mail, ShieldCheck, Tags, Cpu } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { useSession } from "../../context/SessionContext";
 
@@ -12,6 +12,7 @@ export default function PlatformLayout() {
     { name: "Packages", path: "/platform/packages", icon: Tags },
     { name: "Mailboxes", path: "/platform/mailboxes", icon: Mail },
     { name: "Sending quality", path: "/platform/quality", icon: ShieldCheck },
+    { name: "AI Engine", path: "/platform/ai", icon: Cpu },
   ];
 
   return (

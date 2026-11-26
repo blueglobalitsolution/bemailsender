@@ -105,6 +105,25 @@ class PlanPackage(models.Model):
         return self.name
 
 
+class PlatformAISetting(models.Model):
+    model = models.CharField(max_length=150, default="auto")
+    variant = models.CharField(max_length=60, default="standard")
+    temperature = models.FloatField(default=0.7)
+    custom_instructions = models.TextField(blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "platform_ai_settings"
+
+    @classmethod
+    def get_settings(cls):
+        obj, _ = cls.objects.get_or_create(id=1)
+        return obj
+
+    def __str__(self):
+        return f"AI Setting ({self.model} / {self.variant})"
+
+
 class User(AbstractUser):
     ROLE_CHOICES = [
         ("super_admin", "Super Admin"),
@@ -143,6 +162,12 @@ class User(AbstractUser):
     # Notifications & Alerts
     bounce_alert_threshold = models.FloatField(default=5.0)
     bounce_auto_pause = models.BooleanField(default=True)
+
+    # AI Engine & OpenCode Configuration
+    ai_model = models.CharField(max_length=150, default="auto", blank=True)
+    ai_variant = models.CharField(max_length=60, default="standard", blank=True)
+    ai_temperature = models.FloatField(default=0.7, blank=True)
+    ai_custom_instructions = models.TextField(blank=True, default="")
 
     # Session & Security
     jwt_token_version = models.PositiveIntegerField(default=1)

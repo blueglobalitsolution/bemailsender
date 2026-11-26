@@ -1,6 +1,6 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
-import { Sparkles, Loader2, Copy, Check, Wand2, X, RefreshCw } from "lucide-react";
+import { Sparkles, Loader2, Copy, Check, Wand2, X, RefreshCw, Cpu } from "lucide-react";
 import { apiFetch } from "../lib/api";
 import { useToast } from "./Toast";
 
@@ -17,6 +17,22 @@ export default function AIEmailWriterModal({ isOpen, onClose, onApply }: AIEmail
   const [loading, setLoading] = useState(false);
   const [copiedSubject, setCopiedSubject] = useState(false);
   const [copiedBody, setCopiedBody] = useState(false);
+  const [models, setModels] = useState<Array<{ id: string; name: string }>>([
+    { id: "auto", name: "Automatic (OpenCode)" },
+    { id: "opencode/deepseek-v4.1-flash-free", name: "DeepSeek v4.1 Flash (Free)" },
+    { id: "opencode/beam-free", name: "Beam (Free)" },
+    { id: "opencode/flint-40b-free", name: "Flint 40B (Free)" },
+  ]);
+  const [selectedModel, setSelectedModel] = useState("auto");
+  const [selectedVariant, setSelectedVariant] = useState("standard");
+  const [variants, setVariants] = useState<Array<{ id: string; name: string }>>([
+    { id: "standard", name: "Standard (Balanced)" },
+    { id: "fast", name: "Fast & Concise (< 80 words)" },
+    { id: "creative", name: "Creative & Persuasive" },
+    { id: "thinking", name: "Deep Thinking (Reasoning)" },
+    { id: "precise", name: "Precise & Analytical" },
+  ]);
+  const [opencodeAvailable, setOpencodeAvailable] = useState(true);
   const [result, setResult] = useState<{
     subject: string;
     body: string;
@@ -24,6 +40,35 @@ export default function AIEmailWriterModal({ isOpen, onClose, onApply }: AIEmail
     tone?: string;
     engine?: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    apiFetch("/api/ai/models/")
+      .then((res) => {
+        if (!res.ok) throw new Error("Could not fetch models");
+        return res.json();
+      })
+      .then((data) => {
+        if (data.models && data.models.length > 0) {
+          setModels(data.models);
+        }
+        if (data.variants && data.variants.length > 0) {
+          setVariants(data.variants);
+        }
+        if (data.default_model) {
+          setSelectedModel(data.default_model);
+        }
+        if (data.default_variant) {
+          setSelectedVariant(data.default_variant);
+        }
+        if (data.available !== undefined) {
+          setOpencodeAvailable(data.available);
+        }
+      })
+      .catch((err) => {
+        console.debug("OpenCode models fetch error:", err);
+      });
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -41,6 +86,8 @@ export default function AIEmailWriterModal({ isOpen, onClose, onApply }: AIEmail
         body: JSON.stringify({
           reference: reference.trim(),
           tone,
+          model: selectedModel,
+          variant: selectedVariant,
         }),
       });
 
@@ -123,6 +170,18 @@ export default function AIEmailWriterModal({ isOpen, onClose, onApply }: AIEmail
               />
             </div>
 
+            {/* AI Engine Status (Managed by Platform Super Admin) */}
+            <div className="flex items-center justify-between p-3 rounded-xl bg-[#1A2026] border border-[#2C353D]">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-emerald-400" />
+                <span className="text-xs font-semibold text-white">Platform AI Engine</span>
+              </div>
+              <span className="text-[11px] font-mono text-emerald-400 flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                OpenCode Active
+              </span>
+            </div>
+
             {/* Controls: Tone of Voice */}
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-[#CBD5E1] mb-1.5">
@@ -164,6 +223,11 @@ export default function AIEmailWriterModal({ isOpen, onClose, onApply }: AIEmail
                     <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-[#222930] text-[#CBD5E1] border border-[#2C353D]">
                       {result.tone || tone}
                     </span>
+                    {result.engine && (
+                      <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-800/50">
+                        {result.engine}
+                      </span>
+                    )}
                   </div>
                   <button
                     onClick={handleGenerate}

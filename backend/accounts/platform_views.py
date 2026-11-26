@@ -431,3 +431,88 @@ class PlatformPackageView(APIView):
         row.weekly_scrape_cap = weekly
         row.save()
         return Response({"package": next(item for item in package_catalog() if item["key"] == key)})
+
+
+class PlatformAIEngineView(APIView):
+    permission_classes = [IsAuthenticated, IsSuperAdmin]
+
+    def get(self, request):
+        from campaigns.services.opencode_service import OpenCodeService
+        from campaigns.views import AI_VARIANTS
+        from .models import PlatformAISetting
+
+        settings_obj = PlatformAISetting.get_settings()
+        models_list = OpenCodeService.list_models()
+        is_avail = OpenCodeService.is_available()
+
+        return Response({
+            "available": is_avail,
+            "provider": "OpenCode",
+            "active_model": settings_obj.model,
+            "active_variant": settings_obj.variant,
+            "temperature": settings_obj.temperature,
+            "custom_instructions": settings_obj.custom_instructions,
+            "models": models_list,
+            "variants": AI_VARIANTS,
+            "updated_at": settings_obj.updated_at,
+        })
+
+    def post(self, request):
+        from .models import PlatformAISetting
+
+        settings_obj = PlatformAISetting.get_settings()
+        data = request.data
+        if "model" in data:
+            settings_obj.model = str(data["model"]).strip()
+        if "variant" in data:
+            settings_obj.variant = str(data["variant"]).strip()
+        if "temperature" in data:
+            try:
+                settings_obj.temperature = max(0.0, min(1.0, float(data["temperature"])))
+            except (ValueError, TypeError):
+                pass
+        if "custom_instructions" in data:
+            settings_obj.custom_instructions = str(data["custom_instructions"]).strip()
+
+        settings_obj.save()
+        return Response({
+            "message": "Platform AI settings saved successfully.",
+            "active_model": settings_obj.model,
+            "active_variant": settings_obj.variant,
+            "temperature": settings_obj.temperature,
+            "custom_instructions": settings_obj.custom_instructions,
+        })
+
+
+class PlatformAITestView(APIView):
+    permission_classes = [IsAuthenticated, IsSuperAdmin]
+
+    def post(self, request):
+        from campaigns.services.opencode_service import OpenCodeService
+        from .models import PlatformAISetting
+
+        settings_obj = PlatformAISetting.get_settings()
+        prompt = str(request.data.get("prompt") or "").strip()
+        if not prompt:
+            return Response({"error": "Prompt is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        model = request.data.get("model") or settings_obj.model
+        variant = request.data.get("variant") or settings_obj.variant
+        instructions = request.data.get("custom_instructions") or settings_obj.custom_instructions
+
+        output = OpenCodeService.generate_completion(
+            prompt=prompt,
+            model=model,
+            variant=variant,
+            system_instruction=instructions,
+            timeout=60
+        )
+
+        last_error = OpenCodeService.get_last_error()
+        fallback_msg = f"No output received from OpenCode. Details: {last_error}" if last_error else "No output received from OpenCode (check terminal/logs)."
+
+        return Response({
+            "model_used": model,
+            "variant_used": variant,
+            "output": output or fallback_msg,
+        })

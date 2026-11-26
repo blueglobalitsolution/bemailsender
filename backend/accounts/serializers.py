@@ -65,6 +65,10 @@ class UserSerializer(serializers.ModelSerializer):
             "enforce_one_click_unsub",
             "bounce_alert_threshold",
             "bounce_auto_pause",
+            "ai_model",
+            "ai_variant",
+            "ai_temperature",
+            "ai_custom_instructions",
             "created_at",
             "updated_at",
         ]

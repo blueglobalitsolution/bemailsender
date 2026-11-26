@@ -11,10 +11,14 @@ from .platform_views import (
     PlatformMemberView,
     PlatformPackageView,
     PlatformQualityView,
+    PlatformAIEngineView,
+    PlatformAITestView,
 )
 
 urlpatterns = [
     path("home/", PlatformHomeView.as_view(), name="platform-home"),
+    path("ai/", PlatformAIEngineView.as_view(), name="platform-ai"),
+    path("ai/test/", PlatformAITestView.as_view(), name="platform-ai-test"),
     path("packages/", PlatformPackageView.as_view(), name="platform-packages"),
     path("packages/<str:key>/", PlatformPackageView.as_view(), name="platform-package"),
     path("mailboxes/", PlatformMailboxView.as_view(), name="platform-mailboxes"),
