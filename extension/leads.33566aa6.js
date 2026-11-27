@@ -117,17 +117,25 @@ function getBemailSenderBases() {
   } catch(e) {}
   return bases;
 }
-async function sendToBemailSender(endpoint, body) {
+async async function sendToBemailSender(endpoint, body) {
   const bases = getBemailSenderBases();
   for (const base of bases) {
     try {
+      console.log('[ReachEngine Scraper] Sending to:', base + endpoint, 'payload size:', body && body.data ? body.data.length : 0);
       const res = await fetch(base + endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
       });
-      if (res.ok) return res;
-    } catch(err) {}
+      if (res.ok) {
+        console.log('[ReachEngine Scraper] Successfully synced with:', base + endpoint);
+        return res;
+      } else {
+        console.warn('[ReachEngine Scraper] Server responded with status:', res.status, 'from:', base);
+      }
+    } catch(err) {
+      console.warn('[ReachEngine Scraper] Failed to reach:', base, err.message);
+    }
   }
 }
 function parseGoogleMapsLocally(dataStr) {

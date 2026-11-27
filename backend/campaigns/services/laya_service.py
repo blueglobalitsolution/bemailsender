@@ -1,114 +1,74 @@
-import requests
 import json
 import logging
+import re
 from django.conf import settings
 from .opencode_service import OpenCodeService
 
 logger = logging.getLogger(__name__)
 
 class LayaAIService:
+    """
+    Unified AI Service powered by OpenCode.
+    All tasks (email copywriting, chatbot, lead qualification, and decision-making)
+    route through OpenCode using the model and rules configured in Platform AI Engine.
+    """
+
     @staticmethod
-    def predict_decision(state: str, question: str, options: list, fallback: str = None) -> str:
-        """
-        Sends structured classification request.
-        Tries OpenCode first, then local/remote endpoints, with a fast fallback.
-        """
-        if OpenCodeService.is_available():
-            try:
-                opencode_choice = OpenCodeService.predict_decision(state, question, options, fallback=None)
-                if opencode_choice and opencode_choice in options:
-                    return opencode_choice
-            except Exception as e:
-                logger.debug("OpenCode predict_decision failed: %s", e)
+    def _get_platform_settings():
+        try:
+            from accounts.models import PlatformAISetting
+            return PlatformAISetting.get_settings()
+        except Exception:
+            return None
 
-        api_key = getattr(settings, "LAYA_API_KEY", "5e32cdb0b828536dcabf517d42f63865")
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json"
-        }
-        payload = {
-            "state": state[:500],
-            "question": question,
-            "options": options
-        }
-
-        endpoints = [
-            getattr(settings, "LAYA_BASE_URL", "http://127.0.0.1:8081/predict"),
-            getattr(settings, "LAYA_REMOTE_URL", "https://blueglobal.qzz.io/laya/predict")
-        ]
-        for url in endpoints:
-            try:
-                response = requests.post(url, headers=headers, json=payload, timeout=15)
-                if response.status_code == 200:
-                    data = response.json()
-                    choice = data.get("choice")
-                    if choice in options:
-                        return choice
-            except Exception as e:
-                logger.debug("Laya endpoint %s failed: %s", url, e)
+    @classmethod
+    def predict_decision(cls, state: str, question: str, options: list, fallback: str = None) -> str:
+        """
+        Structured classification powered by OpenCode.
+        """
+        s = cls._get_platform_settings()
+        model = s.model if s else None
+        try:
+            opencode_choice = OpenCodeService.predict_decision(state, question, options, model=model, fallback=fallback)
+            if opencode_choice and opencode_choice in options:
+                return opencode_choice
+        except Exception as e:
+            logger.debug("OpenCode predict_decision failed: %s", e)
 
         return fallback or (options[0] if options else "unknown")
 
-    @staticmethod
-    def generate_email_completion(prompt: str, model: str = None, max_tokens: int = 400) -> str:
+    @classmethod
+    def generate_email_completion(cls, prompt: str, model: str = None, max_tokens: int = 500) -> str:
         """
-        Generates completion using OpenCode first, then local/remote LLaMA endpoints.
+        Generates completion using OpenCode engine.
         """
-        if OpenCodeService.is_available():
-            try:
-                opencode_resp = OpenCodeService.generate_completion(prompt, model=model, max_tokens=max_tokens)
-                if opencode_resp and len(opencode_resp.strip()) > 5:
-                    return opencode_resp.strip()
-            except Exception as e:
-                logger.debug("OpenCode generate_email_completion failed: %s", e)
+        s = cls._get_platform_settings()
+        chosen_model = model or (s.model if s else "auto")
+        variant = s.variant if s else "standard"
+        instructions = s.custom_instructions if s else ""
 
-        api_key = getattr(settings, "LAYA_API_KEY", "5e32cdb0b828536dcabf517d42f63865")
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json"
-        }
-        payload = {
-            "model": model or "lfm2.5-1.2b",
-            "messages": [
-                {
-                    "role": "system",
-                    "content": "You are a world-class cold email and copywriting expert. Always generate high-converting, concise emails with placeholders like {{name}}, {{company}}."
-                },
-                {"role": "user", "content": prompt}
-            ],
-            "max_tokens": max_tokens,
-            "temperature": 0.7
-        }
-
-        endpoints = [
-            getattr(settings, "LLAMA_BASE_URL", "http://127.0.0.1:8080/v1/chat/completions"),
-            getattr(settings, "LLAMA_REMOTE_URL", "https://blueglobal.qzz.io/v1/chat/completions")
-        ]
-        for url in endpoints:
-            try:
-                response = requests.post(url, headers=headers, json=payload, timeout=30)
-                if response.status_code == 200:
-                    data = response.json()
-                    choices = data.get("choices", [])
-                    if choices and "message" in choices[0]:
-                        return choices[0]["message"].get("content", "").strip()
-            except Exception as e:
-                logger.debug("Llama endpoint %s failed: %s", url, e)
+        try:
+            opencode_resp = OpenCodeService.generate_completion(
+                prompt=prompt,
+                model=chosen_model,
+                variant=variant,
+                system_instruction=instructions,
+                max_tokens=max_tokens,
+                timeout=60
+            )
+            if opencode_resp and len(opencode_resp.strip()) > 5:
+                return opencode_resp.strip()
+        except Exception as e:
+            logger.debug("OpenCode generate_email_completion failed: %s", e)
 
         return ""
 
     @classmethod
     def answer_landing_page_chat(cls, product_script: str, conversation_history: list, user_message: str, visitor_name: str = "") -> str:
         """
-        Generates conversational answers to visitor queries using Laya / LLaMA,
-        strictly contextualized by the product script provided by the mailer.
+        Generates conversational answers to visitor queries using OpenCode,
+        strictly contextualized by the product script provided by the campaign.
         """
-        api_key = getattr(settings, "LAYA_API_KEY", "5e32cdb0b828536dcabf517d42f63865")
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json"
-        }
-
         visitor_intro = f"The visitor's name is {visitor_name}. " if visitor_name else ""
         system_content = (
             f"You are a friendly, helpful, and concise sales assistant on a product landing page. {visitor_intro}"
@@ -119,54 +79,35 @@ class LayaAIService:
             f"=== Product Script & Knowledge Base ===\n{product_script.strip() or 'No specific product script provided. Answer general inquiries politely and recommend contacting sales.'}"
         )
 
-        messages = [{"role": "system", "content": system_content}]
-
-        # Include recent history (up to last 6 messages)
+        chat_lines = []
         if isinstance(conversation_history, list):
             for m in conversation_history[-6:]:
-                role = "assistant" if m.get("role") in ["bot", "assistant"] else "user"
+                role = "Assistant" if m.get("role") in ["bot", "assistant"] else "User"
                 content = str(m.get("content") or m.get("text") or "").strip()
                 if content:
-                    messages.append({"role": role, "content": content})
+                    chat_lines.append(f"{role}: {content}")
 
-        messages.append({"role": "user", "content": user_message.strip()})
+        chat_lines.append(f"User: {user_message.strip()}")
+        chat_context = "\n".join(chat_lines)
+        chat_prompt = f"{system_content}\n\nChat Conversation:\n{chat_context}\n\nAssistant Response:"
 
-        # Try OpenCode first for real-time chatbot response
-        if OpenCodeService.is_available():
-            try:
-                chat_context = "\n".join([f"{m['role'].capitalize()}: {m['content']}" for m in messages[1:]])
-                chat_prompt = f"{system_content}\n\nChat Conversation:\n{chat_context}\n\nAssistant Response:"
-                opencode_reply = OpenCodeService.generate_completion(chat_prompt, max_tokens=250)
-                if opencode_reply and len(opencode_reply.strip()) > 5:
-                    return opencode_reply.strip()
-            except Exception as e:
-                logger.debug("OpenCode chatbot failed: %s", e)
+        s = cls._get_platform_settings()
+        model = s.model if s else "auto"
 
-        payload = {
-            "model": "lfm2.5-1.2b",
-            "messages": messages,
-            "max_tokens": 250,
-            "temperature": 0.6
-        }
+        try:
+            opencode_reply = OpenCodeService.generate_completion(
+                prompt=chat_prompt,
+                model=model,
+                variant="fast",
+                max_tokens=250,
+                timeout=45
+            )
+            if opencode_reply and len(opencode_reply.strip()) > 5:
+                return opencode_reply.strip()
+        except Exception as e:
+            logger.debug("OpenCode chatbot failed: %s", e)
 
-        endpoints = [
-            getattr(settings, "LLAMA_BASE_URL", "http://127.0.0.1:8080/v1/chat/completions"),
-            getattr(settings, "LLAMA_REMOTE_URL", "https://blueglobal.qzz.io/v1/chat/completions")
-        ]
-        for url in endpoints:
-            try:
-                response = requests.post(url, headers=headers, json=payload, timeout=30)
-                if response.status_code == 200:
-                    data = response.json()
-                    choices = data.get("choices", [])
-                    if choices and "message" in choices[0]:
-                        reply = choices[0]["message"].get("content", "").strip()
-                        if reply:
-                            return reply
-            except Exception as e:
-                logger.debug("Laya/Llama chat error on %s: %s", url, e)
-
-        # Fallback response if offline
+        # Resilient fallback if offline
         name_prefix = f"{visitor_name}, " if visitor_name else ""
         script_snippet = product_script[:180] + '...' if len(product_script) > 180 else product_script
         return f"Thanks for asking, {name_prefix}! Based on our details: {script_snippet or 'Our team has received your note and will follow up shortly with full details.'}"
@@ -174,80 +115,96 @@ class LayaAIService:
     @classmethod
     def generate_email_from_reference(cls, reference: str, requested_tone: str = "auto", custom_instruction: str = "", model: str = "auto", variant: str = "standard") -> dict:
         """
-        Two-stage AI workflow:
-        Stage 1: Classifies target style, audience, and intent.
-        Stage 2: Generates high-converting Subject Line & Body via OpenCode (or fallback).
-        Includes a resilient template synthesis fallback if models are offline.
+        Unified OpenCode email copywriting engine:
+        In a single fast generation pass, OpenCode classifies intent, chooses tone,
+        and generates high-converting Subject Line & Body.
+        Includes an intelligent structured fallback if the engine times out.
         """
-        # 1. Decision via OpenCode / Laya
-        intent_options = ["cold_outreach", "follow_up", "promotional_offer", "newsletter", "re_engagement"]
-        detected_intent = cls.predict_decision(
-            state=reference,
-            question="Determine primary email type and objective",
-            options=intent_options,
-            fallback="cold_outreach"
-        )
+        s = cls._get_platform_settings()
+        chosen_model = model or (s.model if s else "auto")
+        chosen_variant = variant or (s.variant if s else "standard")
+        platform_instructions = s.custom_instructions if s else ""
 
-        tone_options = ["conversational", "professional", "urgent", "friendly"]
-        detected_tone = requested_tone if requested_tone != "auto" else cls.predict_decision(
-            state=f"{reference}\nInstruction: {custom_instruction}",
-            question="Select best tone of voice",
-            options=tone_options,
-            fallback="conversational"
-        )
+        full_instructions = f"{platform_instructions} {custom_instruction}".strip()
 
-        # 2. Generation via OpenCode / LLaMA
         gen_prompt = (
-            f"REFERENCE MATERIAL / NOTES:\n{reference}\n\n"
-            f"EMAIL TYPE: {detected_intent}\n"
-            f"TONE: {detected_tone}\n"
-            f"EXTRA INSTRUCTION: {custom_instruction or 'None'}\n\n"
-            "Generate:\n"
-            "1. Two subject lines (Subject Option 1, Subject Option 2)\n"
-            "2. Complete email body ready to send with placeholders {{name}}, {{company}}.\n"
-            "Format your answer cleanly with SUBJECT: and BODY: tags."
+            f"REFERENCE MATERIAL / NOTES:\n{reference.strip()}\n\n"
+            f"REQUESTED TONE: {requested_tone}\n"
+            f"ADDITIONAL GUIDANCE: {full_instructions or 'None'}\n\n"
+            "Task:\n"
+            "1. Determine the primary email intent (e.g. cold_outreach, follow_up, promotional_offer) and best tone.\n"
+            "2. Provide two catchy subject lines (Subject Option 1, Subject Option 2).\n"
+            "3. Write a high-converting, professional email body ready to send with placeholders {{name}} and {{company}}.\n\n"
+            "Format your answer exactly with these tags:\n"
+            "INTENT: <detected_intent>\n"
+            "TONE: <detected_tone>\n"
+            "SUBJECT: <best subject line>\n"
+            "BODY:\n<complete email body text>"
         )
 
-        if OpenCodeService.is_available():
-            ai_generated_text = OpenCodeService.generate_completion(
-                gen_prompt,
-                model=model,
-                variant=variant,
-                max_tokens=450
-            )
-        else:
-            ai_generated_text = cls.generate_email_completion(gen_prompt, model=model, max_tokens=450)
+        detected_intent = "cold_outreach"
+        detected_tone = requested_tone if requested_tone != "auto" else "conversational"
+        ai_generated_text = ""
 
-        variant_tag = f"#{variant}" if variant and variant != "standard" else ""
-        engine_name = f"OpenCode ({model}{variant_tag})" if (OpenCodeService.is_available() and ai_generated_text) else "laya+llama"
+        try:
+            if OpenCodeService.is_available():
+                ai_generated_text = OpenCodeService.generate_completion(
+                    prompt=gen_prompt,
+                    model=chosen_model,
+                    variant=chosen_variant,
+                    system_instruction=platform_instructions,
+                    max_tokens=450,
+                    timeout=50
+                )
+            else:
+                ai_generated_text = cls.generate_email_completion(gen_prompt, model=chosen_model, max_tokens=450)
+        except Exception as e:
+            logger.debug("OpenCode generate_email_from_reference failed: %s", e)
+
+        variant_tag = f"#{chosen_variant}" if chosen_variant and chosen_variant != "standard" else ""
+        engine_name = f"OpenCode ({chosen_model}{variant_tag})" if (OpenCodeService.is_available() and ai_generated_text) else "OpenCode (fallback)"
 
         if ai_generated_text and "BODY:" in ai_generated_text.upper():
-            # Parse AI output
             lines = ai_generated_text.splitlines()
             subject = ""
             body_lines = []
             capture_body = False
 
             for line in lines:
-                if "SUBJECT:" in line.upper():
-                    subject = line.replace("SUBJECT:", "").replace("Subject:", "").strip()
-                elif "BODY:" in line.upper():
+                line_upper = line.upper()
+                if "INTENT:" in line_upper and not capture_body:
+                    extracted_intent = line.split(":", 1)[-1].strip().lower().replace(" ", "_")
+                    if extracted_intent:
+                        detected_intent = extracted_intent
+                elif "TONE:" in line_upper and not capture_body:
+                    extracted_tone = line.split(":", 1)[-1].strip().lower()
+                    if extracted_tone:
+                        detected_tone = extracted_tone
+                elif "SUBJECT:" in line_upper and not capture_body:
+                    subject = line.split(":", 1)[-1].strip()
+                elif line_upper.startswith("BODY:"):
                     capture_body = True
+                    # In case text follows BODY: on the same line
+                    remainder = line[len("BODY:"):].strip()
+                    if remainder:
+                        body_lines.append(remainder)
                 elif capture_body:
                     body_lines.append(line)
 
-            final_body = "\n".join(body_lines).strip() or ai_generated_text
+            final_body = "\n".join(body_lines).strip()
             final_subject = subject or "Quick question regarding {{company}}"
-            return {
-                "detected_intent": detected_intent,
-                "tone": detected_tone,
-                "subject": final_subject,
-                "body": final_body,
-                "engine": engine_name
-            }
 
-        # 3. Intelligent fallback generator (if server is booting/timing out)
-        fallback_data = cls._generate_smart_fallback(reference, detected_intent, detected_tone, custom_instruction)
+            if final_body:
+                return {
+                    "detected_intent": detected_intent,
+                    "tone": detected_tone,
+                    "subject": final_subject,
+                    "body": final_body,
+                    "engine": engine_name
+                }
+
+        # Resilient fallback if OpenCode timed out or output lacked structure
+        fallback_data = cls._generate_smart_fallback(reference, detected_intent, detected_tone, full_instructions)
         fallback_data["detected_intent"] = detected_intent
         fallback_data["tone"] = detected_tone
         fallback_data["engine"] = "smart_heuristic"

@@ -128,23 +128,23 @@ class OpenCodeService:
         # Apply variant styling instructions into the prompt context
         style_hints = []
         if variant == "fast":
-            style_hints.append("STYLE: Ultra-concise, direct to the point, minimal fluff, under 80 words.")
+            style_hints.append("Tone & Constraints: Ultra-concise, direct to the point, minimal fluff, under 80 words.")
         elif variant == "creative":
-            style_hints.append("STYLE: Highly creative, persuasive copywriting with an intriguing psychological hook.")
+            style_hints.append("Tone & Constraints: Highly creative, persuasive copywriting with an intriguing psychological hook.")
         elif variant == "precise":
-            style_hints.append("STYLE: Strict, factual, analytical tone with high data accuracy.")
+            style_hints.append("Tone & Constraints: Strict, factual, analytical tone with high data accuracy.")
         elif variant == "thinking":
-            style_hints.append("STYLE: Think carefully and deliver a thorough, structured, high-conversion response.")
+            style_hints.append("Tone & Constraints: Think carefully and deliver a thorough, structured, high-conversion response.")
 
         combined_system = []
         if system_instruction:
-            combined_system.append(system_instruction)
+            combined_system.append(system_instruction.strip())
         if style_hints:
             combined_system.append(" ".join(style_hints))
 
-        full_message = prompt
+        full_message = prompt.strip()
         if combined_system:
-            full_message = f"INSTRUCTIONS:\n{chr(10).join(combined_system)}\n\nTASK:\n{prompt}"
+            full_message = f"{full_message}\n\n({' '.join(combined_system)})"
 
         cmd = [
             binary,

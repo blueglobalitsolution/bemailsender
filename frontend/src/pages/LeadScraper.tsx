@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import {
+  Phone,
   Search,
   MapPin,
   Navigation,
@@ -849,10 +850,11 @@ export default function LeadScraper() {
               <thead className="bg-[#161B1F] text-[#8E9BA8] uppercase tracking-wider font-semibold border-b border-[#2C353D]">
                 <tr>
                   <th className="p-4 w-12 text-center">#</th>
-                  <th className="p-4">Business & Intelligence</th>
-                  <th className="p-4">Decision Maker & Socials</th>
-                  <th className="p-4">Contact & Email Pattern</th>
-                  <th className="p-4">Tech Stack</th>
+                  <th className="p-4">Business Name</th>
+                  <th className="p-4">Email</th>
+                  <th className="p-4">Phone Number</th>
+                  <th className="p-4">Website</th>
+                  <th className="p-4">Full Address</th>
                   <th className="p-4 text-center">Enrichment</th>
                 </tr>
               </thead>
@@ -880,127 +882,18 @@ export default function LeadScraper() {
                       </td>
 
                       <td className="p-4 font-semibold text-white max-w-xs">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate max-w-[200px]" title={lead.name}>
-                            {lead.name}
-                          </span>
-
-                          {/* Company Size & Industry pill */}
-                          {lead.company_size && (
-                            <span className="text-[10px] font-normal bg-[#222930] text-[#94A3B8] border border-[#2C353D] px-1.5 py-0.5 rounded">
-                              {lead.company_size}
-                            </span>
-                          )}
-
-                          {/* Show qualification status */}
-                          {qualificationDone && lead.is_qualified === true && (
-                            <span
-                              className="text-[10px] shrink-0 font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-1.5 py-0.5 rounded-full flex items-center gap-1"
-                              title={lead.qualification_reason || "AI Qualified"}
-                            >
-                              <ShieldCheck className="w-2.5 h-2.5" /> Qualified
-                            </span>
-                          )}
-
-                          {qualificationDone && lead.is_qualified === false && (
-                            <span
-                              className="text-[10px] shrink-0 font-medium bg-rose-500/10 text-rose-400 border border-rose-500/20 px-1.5 py-0.5 rounded-full flex items-center gap-1"
-                              title={lead.qualification_reason || "Disqualified"}
-                            >
-                              <XCircle className="w-2.5 h-2.5" /> Disqualified
-                            </span>
-                          )}
-                        </div>
-
-                        {/* Website link */}
-                        {lead.website && (
-                          <div className="mt-1">
-                            <a
-                              href={lead.website}
-                              target="_blank"
-                              rel="noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              className="text-[11px] text-sky-400 hover:text-sky-300 inline-flex items-center gap-1 font-mono truncate max-w-[200px]"
-                            >
-                              <Globe className="w-3 h-3 shrink-0" />
-                              <span className="truncate">{lead.domain || lead.website}</span>
-                              <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-60" />
-                            </a>
-                          </div>
-                        )}
-
-                        {/* Description */}
-                        {lead.description ? (
-                          <p className="text-[11px] text-[#8E9BA8] line-clamp-1 font-normal mt-0.5">
-                            {lead.description}
-                          </p>
-                        ) : null}
+                        <span className="truncate block max-w-[200px]" title={lead.name}>
+                          {lead.name}
+                        </span>
                       </td>
 
-                      {/* Decision Maker & Socials */}
-                      <td className="p-4 max-w-xs">
-                        {lead.decision_maker_name ? (
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-1.5 text-xs text-white font-medium">
-                              <UserCheck className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-                              <span className="truncate">{lead.decision_maker_name}</span>
-                            </div>
-                            {lead.decision_maker_title && (
-                              <p className="text-[11px] text-[#8E9BA8] truncate">
-                                {lead.decision_maker_title}
-                              </p>
-                            )}
-
-                            {/* Direct LinkedIn Badge */}
-                            {lead.linkedin_url && (
-                              <a
-                                href={lead.linkedin_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                onClick={(e) => e.stopPropagation()}
-                                className="inline-flex items-center gap-1 text-[10px] text-sky-400 bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/20 px-2 py-0.5 rounded transition-colors font-medium mt-0.5"
-                              >
-                                <Linkedin className="w-3 h-3" />
-                                <span>LinkedIn Profile</span>
-                                <ExternalLink className="w-2 h-2 opacity-70" />
-                              </a>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="text-[#64748B] italic text-[11px]">
-                            {isEnriched ? "No executive found" : "Click Enrich to extract"}
-                          </span>
-                        )}
-                      </td>
-
-                      {/* Contact & Corporate Pattern */}
+                      {/* Email */}
                       <td className="p-4 max-w-xs">
                         {hasEmail ? (
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-1.5 text-emerald-400 font-mono font-medium text-xs">
-                              <Mail className="w-3.5 h-3.5 shrink-0" />
-                              <span className="truncate max-w-[200px]" title={lead.email}>
-                                {lead.email}
-                              </span>
-                            </div>
-
-                            {/* Pattern badge */}
-                            {lead.email_pattern && (
-                              <div className="text-[10px] text-violet-300 bg-violet-500/10 border border-violet-500/20 px-1.5 py-0.5 rounded font-mono w-fit">
-                                Pattern: {lead.email_pattern}
-                              </div>
-                            )}
-                          </div>
-                        ) : lead.predicted_email ? (
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-1.5 text-amber-400 font-mono font-medium text-xs">
-                              <Mail className="w-3.5 h-3.5 shrink-0" />
-                              <span className="truncate max-w-[200px]" title={lead.predicted_email}>
-                                {lead.predicted_email}
-                              </span>
-                            </div>
-                            <span className="text-[10px] text-amber-400/80 font-sans">
-                              (Predicted from pattern)
+                          <div className="flex items-center gap-1.5 text-emerald-400 font-mono font-medium text-xs">
+                            <Mail className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate max-w-[200px]" title={lead.email}>
+                              {lead.email}
                             </span>
                           </div>
                         ) : (
@@ -1008,27 +901,44 @@ export default function LeadScraper() {
                         )}
                       </td>
 
-                      {/* Tech Stack & Tools */}
+                      {/* Phone Number */}
                       <td className="p-4 max-w-xs">
-                        {lead.technologies && lead.technologies.length > 0 ? (
-                          <div className="flex flex-wrap gap-1 max-w-[180px]">
-                            {lead.technologies.slice(0, 3).map((tech) => (
-                              <span
-                                key={tech}
-                                className="text-[10px] bg-[#161B1F] text-[#CBD5E1] border border-[#2C353D] px-1.5 py-0.5 rounded font-mono"
-                              >
-                                {tech}
-                              </span>
-                            ))}
-                            {lead.technologies.length > 3 && (
-                              <span className="text-[10px] bg-[#222930] text-[#8E9BA8] px-1.5 py-0.5 rounded">
-                                +{lead.technologies.length - 3}
-                              </span>
-                            )}
+                        {lead.phone ? (
+                          <div className="flex items-center gap-1.5 text-sky-400 font-mono font-medium text-xs">
+                            <Phone className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate max-w-[180px]" title={lead.phone}>
+                              {lead.phone}
+                            </span>
                           </div>
                         ) : (
-                          <span className="text-[#64748B] text-[11px]">—</span>
+                          <span className="text-[#64748B] italic text-[11px]">—</span>
                         )}
+                      </td>
+
+                      {/* Website */}
+                      <td className="p-4 max-w-xs">
+                        {lead.website ? (
+                          <a
+                            href={lead.website}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="text-[11px] text-sky-400 hover:text-sky-300 inline-flex items-center gap-1 font-mono truncate max-w-[200px]"
+                          >
+                            <Globe className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{lead.domain || lead.website}</span>
+                            <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-60" />
+                          </a>
+                        ) : (
+                          <span className="text-[#64748B] italic text-[11px]">—</span>
+                        )}
+                      </td>
+
+                      {/* Full Address */}
+                      <td className="p-4 max-w-xs">
+                        <p className="text-[11px] text-[#CBD5E1] line-clamp-2" title={lead.fullAddress || lead.description}>
+                          {lead.fullAddress || lead.description || "—"}
+                        </p>
                       </td>
 
                       {/* Enrichment Actions */}
