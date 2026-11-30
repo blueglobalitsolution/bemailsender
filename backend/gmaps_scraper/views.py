@@ -65,11 +65,11 @@ class GmapsStartSessionView(APIView):
 
 
 class GmapsCollectView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]
     """
     POST /api/gmaps/collect/
     Receives Google Maps raw RPC data or parsed leads from the companion window / extension.
-    Only the session owner may push leads.
+    Secured by the active unguessable scrape sessionId.
     Payload:
       {
         "sessionId": "abc123",
@@ -88,12 +88,13 @@ class GmapsCollectView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        # Security: only the session owner may push leads
-        if getattr(session, "user_id", None) not in (None, request.user.pk):
-            return Response(
-                {"error": "You do not own this scrape session."},
-                status=status.HTTP_403_FORBIDDEN,
-            )
+        # If user is authenticated, ensure they own the session
+        if request.user and request.user.is_authenticated:
+            if getattr(session, "user_id", None) not in (None, request.user.pk):
+                return Response(
+                    {"error": "You do not own this scrape session."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
 
         raw_payload = request.data.get("data") or request.data.get("raw")
 

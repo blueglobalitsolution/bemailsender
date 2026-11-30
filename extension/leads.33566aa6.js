@@ -117,7 +117,7 @@ function getBemailSenderBases() {
   } catch(e) {}
   return bases;
 }
-async async function sendToBemailSender(endpoint, body) {
+async function sendToBemailSender(endpoint, body) {
   const bases = getBemailSenderBases();
   for (const base of bases) {
     try {
