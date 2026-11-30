@@ -21,8 +21,9 @@
               localStorage.setItem('bemailsender_session_id', sid);
               const fromQuery = urlParams.get('bemailsender_api');
               const bases = [
-                'http://127.0.0.1:8010',
-                'http://localhost:8010',
+                'https://mailer.blueglobaltechnology.com',
+                'http://127.0.0.1:4040',
+                'http://localhost:4040',
                 'http://127.0.0.1:8000',
                 'http://localhost:8000'
               ];

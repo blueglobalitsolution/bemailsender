@@ -9,10 +9,19 @@ from typing import Any, Dict, List, Optional
 
 
 class ScrapingSession:
-    def __init__(self, session_id: str, query: str = "", target_count: int = 50):
+    def __init__(
+        self,
+        session_id: str,
+        query: str = "",
+        target_count: int = 50,
+        user_id: Optional[int] = None,
+        org_id: Optional[int] = None,
+    ):
         self.session_id = session_id
         self.query = query
         self.target_count = target_count
+        self.user_id = user_id
+        self.org_id = org_id
         self.created_at = time.time()
         self.updated_at = time.time()
         self.is_active = True
@@ -74,7 +83,13 @@ def _db_model():
 
 
 def _from_row(row) -> ScrapingSession:
-    session = ScrapingSession(row.session_id, query=row.query, target_count=row.target_count)
+    session = ScrapingSession(
+        row.session_id,
+        query=row.query,
+        target_count=row.target_count,
+        user_id=row.user_id,
+        org_id=row.organization_id,
+    )
     session.created_at = row.created_at.timestamp()
     session.updated_at = row.updated_at.timestamp()
     session.is_active = row.is_active
@@ -110,8 +125,16 @@ class SessionManager:
     _sessions: Dict[str, ScrapingSession] = {}
 
     @classmethod
-    def create_session(cls, query: str = "", target_count: int = 50) -> ScrapingSession:
+    def create_session(
+        cls,
+        query: str = "",
+        target_count: int = 50,
+        user=None,
+        org=None,
+    ) -> ScrapingSession:
         session_id = str(uuid.uuid4())[:8]
+        user_id = getattr(user, "pk", None) if user else None
+        org_id = getattr(org, "pk", None) if org else None
         Model = _db_model()
         if Model is not None:
             cls._cleanup_old_sessions()
@@ -122,9 +145,17 @@ class SessionManager:
                 leads=[],
                 seen_names=[],
                 is_active=True,
+                user_id=user_id,
+                organization_id=org_id,
             )
             return _from_row(row)
-        session = ScrapingSession(session_id, query=query, target_count=target_count)
+        session = ScrapingSession(
+            session_id,
+            query=query,
+            target_count=target_count,
+            user_id=user_id,
+            org_id=org_id,
+        )
         cls._sessions[session_id] = session
         cls._cleanup_old_sessions()
         return session
@@ -141,6 +172,15 @@ class SessionManager:
                 return None
             return _from_row(row)
         return cls._sessions.get(session_id)
+
+    @classmethod
+    def get_user_sessions(cls, user) -> list:
+        """Return all sessions for a user (most recent first)."""
+        Model = _db_model()
+        if Model is not None:
+            qs = Model.objects.filter(user=user).order_by("-created_at")
+            return [_from_row(r) for r in qs]
+        return [s for s in cls._sessions.values() if getattr(s, "user_id", None) == user.pk]
 
     @classmethod
     def stop_session(cls, session_id: str) -> Optional[ScrapingSession]:
@@ -170,4 +210,5 @@ class SessionManager:
 # Singleton instance helpers
 create_session = SessionManager.create_session
 get_session = SessionManager.get_session
+get_user_sessions = SessionManager.get_user_sessions
 stop_session = SessionManager.stop_session

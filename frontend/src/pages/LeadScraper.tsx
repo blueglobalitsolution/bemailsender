@@ -167,7 +167,10 @@ export default function LeadScraper() {
       setGmapsSessionId(sid);
 
       // Open companion popup window
-      const apiBase = `${window.location.origin}`;
+      // Backend API base (not Vite dev port). Extension POSTs collected leads here.
+      const apiBase =
+        (import.meta as any).env?.VITE_API_URL ||
+        "https://mailer.blueglobaltechnology.com";
       const gmapsUrl = `https://www.google.com/maps/search/${encodeURIComponent(effectiveQuery + " " + location)}?bemailsender_session=${sid}&bemailsender_api=${encodeURIComponent(apiBase)}`;
       const popup = window.open(
         gmapsUrl,

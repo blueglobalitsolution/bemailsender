@@ -156,6 +156,7 @@ else:
         CORS_ALLOWED_ORIGINS = [
             "http://mailer.blueglobaltechnology.com",
             "https://mailer.blueglobaltechnology.com",
+            "https://www.google.com",          # Google Maps extension origin
         ]
 
 CORS_ALLOW_CREDENTIALS = True

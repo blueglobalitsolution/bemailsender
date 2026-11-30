@@ -13,7 +13,12 @@ from accounts.tenant import FeaturePermission, TenantDenied, consume_scrape, scr
 
 from .enricher import run_enrichment_sync
 from .parser import parse_gmaps_response
-from .session_manager import create_session, get_session, stop_session
+from .session_manager import (
+    create_session,
+    get_session,
+    get_user_sessions,
+    stop_session,
+)
 
 
 class GmapsStartSessionView(APIView):
@@ -21,7 +26,7 @@ class GmapsStartSessionView(APIView):
     required_feature = "scrape"
     """
     POST /api/gmaps/start/
-    Starts a new live scraping session.
+    Starts a new live scraping session scoped to the logged-in user.
     Payload: { "query": "Dentists in Mumbai", "targetCount": 50 }
     """
 
@@ -41,7 +46,12 @@ class GmapsStartSessionView(APIView):
         except (TypeError, ValueError):
             requested = 50
         target_count = max(1, min(50, remaining, requested))
-        session = create_session(query=query, target_count=target_count)
+        session = create_session(
+            query=query,
+            target_count=target_count,
+            user=request.user,
+            org=getattr(request.user, "organization", None),
+        )
         consume_scrape(request.user, target_count)
         return Response(
             {
@@ -55,10 +65,11 @@ class GmapsStartSessionView(APIView):
 
 
 class GmapsCollectView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
     """
     POST /api/gmaps/collect/
     Receives Google Maps raw RPC data or parsed leads from the companion window / extension.
+    Only the session owner may push leads.
     Payload:
       {
         "sessionId": "abc123",
@@ -74,6 +85,13 @@ class GmapsCollectView(APIView):
         if not session or not session.is_active:
             return Response(
                 {"error": "An active scrape session is required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # Security: only the session owner may push leads
+        if getattr(session, "user_id", None) not in (None, request.user.pk):
+            return Response(
+                {"error": "You do not own this scrape session."},
                 status=status.HTTP_403_FORBIDDEN,
             )
 
@@ -136,6 +154,7 @@ class GmapsStreamView(APIView):
     """
     GET /api/gmaps/stream/<session_id>/
     Polls the real-time status of the current scraping session.
+    Only the session owner may poll.
     """
 
     def get(self, request, session_id):
@@ -146,7 +165,43 @@ class GmapsStreamView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        # Security: only the session owner may poll
+        if getattr(session, "user_id", None) not in (None, request.user.pk):
+            return Response(
+                {"error": "You do not own this scrape session."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         return Response(session.to_dict(), status=status.HTTP_200_OK)
+
+
+class GmapsMyLeadsView(APIView):
+    permission_classes = [IsAuthenticated]
+    """
+    GET /api/v1/sortleads/
+    Returns all scrape sessions and their leads for the logged-in user.
+    Each user only sees their own sessions — never another user's data.
+    """
+
+    def get(self, request):
+        sessions = get_user_sessions(request.user)
+        data = []
+        for s in sessions:
+            data.append({
+                "sessionId": s.session_id,
+                "query": s.query,
+                "targetCount": s.target_count,
+                "count": len(s.leads_map),
+                "isActive": s.is_active,
+                "leads": list(s.leads_map.values()),
+                "createdAt": s.created_at,
+                "updatedAt": s.updated_at,
+            })
+        return Response({
+            "success": True,
+            "sessions": data,
+            "total_sessions": len(data),
+        }, status=status.HTTP_200_OK)
 
 
 class GmapsEnrichView(APIView):
