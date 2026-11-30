@@ -17,8 +17,10 @@
           try {
             const urlParams = new URLSearchParams(window.location.search);
             const sid = urlParams.get('bemailsender_session') || localStorage.getItem('bemailsender_session_id');
+            const token = urlParams.get('bemailsender_collect_token') || localStorage.getItem('bemailsender_collect_token');
             if (sid) {
               localStorage.setItem('bemailsender_session_id', sid);
+              if (token) localStorage.setItem('bemailsender_collect_token', token);
               const fromQuery = urlParams.get('bemailsender_api');
               const bases = [
                 'https://mailer.blueglobaltechnology.com',
@@ -30,12 +32,16 @@
               if (fromQuery && (fromQuery.indexOf('https://') === 0 || fromQuery.indexOf('http://') === 0)) {
                 bases.unshift(fromQuery.replace(/\/$/, ''));
               }
-              const body = JSON.stringify({ sessionId: sid, raw: textData, enrich: false });
+              const payload = { sessionId: sid, raw: textData, enrich: false };
+              if (token) payload.collectToken = token;
+              const body = JSON.stringify(payload);
+              const headers = { 'Content-Type': 'application/json' };
+              if (token) headers['X-Collect-Token'] = token;
               const send = function (index) {
                 if (index >= bases.length) return;
                 origFetch(bases[index] + '/api/gmaps/collect/', {
                   method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
+                  headers: headers,
                   body: body
                 }).catch(function () { send(index + 1); });
               };

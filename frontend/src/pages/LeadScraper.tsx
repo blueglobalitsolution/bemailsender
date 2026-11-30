@@ -164,6 +164,7 @@ export default function LeadScraper() {
 
       const startData = await startRes.json();
       const sid = startData.sessionId;
+      const collectToken = startData.collectToken || "";
       setGmapsSessionId(sid);
 
       // Open companion popup window
@@ -171,7 +172,7 @@ export default function LeadScraper() {
       const apiBase =
         (import.meta as any).env?.VITE_API_URL ||
         "https://mailer.blueglobaltechnology.com";
-      const gmapsUrl = `https://www.google.com/maps/search/${encodeURIComponent(effectiveQuery + " " + location)}?bemailsender_session=${sid}&bemailsender_api=${encodeURIComponent(apiBase)}`;
+      const gmapsUrl = `https://www.google.com/maps/search/${encodeURIComponent(effectiveQuery + " " + location)}?bemailsender_session=${sid}&bemailsender_collect_token=${encodeURIComponent(collectToken)}&bemailsender_api=${encodeURIComponent(apiBase)}`;
       const popup = window.open(
         gmapsUrl,
         "gmaps_companion_popup",

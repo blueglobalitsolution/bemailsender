@@ -4,6 +4,7 @@ Django REST Framework API views for Google Maps Scraper and Enrichment Engine.
 
 import gzip
 import json
+from django.core.signing import Signer, BadSignature
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -19,6 +20,25 @@ from .session_manager import (
     get_user_sessions,
     stop_session,
 )
+
+COLLECT_SIGNER = Signer(salt="gmaps_collect_token_salt")
+
+
+def generate_collect_token(session_id: str, user_id: int) -> str:
+    """Generates a cryptographic signed token tying the session to the user."""
+    return COLLECT_SIGNER.sign(f"{session_id}:{user_id}")
+
+
+def verify_collect_token(token: str) -> tuple[str, int]:
+    """Verifies the signed token and returns (session_id, user_id)."""
+    try:
+        original = COLLECT_SIGNER.unsign(token)
+        parts = original.split(":", 1)
+        if len(parts) == 2:
+            return parts[0], int(parts[1])
+    except (BadSignature, ValueError, TypeError):
+        pass
+    return "", 0
 
 
 class GmapsStartSessionView(APIView):
@@ -53,10 +73,12 @@ class GmapsStartSessionView(APIView):
             org=getattr(request.user, "organization", None),
         )
         consume_scrape(request.user, target_count)
+        collect_token = generate_collect_token(session.session_id, request.user.pk)
         return Response(
             {
                 "success": True,
                 "sessionId": session.session_id,
+                "collectToken": collect_token,
                 "query": session.query,
                 "targetCount": session.target_count,
             },
@@ -69,10 +91,11 @@ class GmapsCollectView(APIView):
     """
     POST /api/gmaps/collect/
     Receives Google Maps raw RPC data or parsed leads from the companion window / extension.
-    Secured by the active unguessable scrape sessionId.
+    Secured by active scrape sessionId and signed collectToken or matching session ownership.
     Payload:
       {
         "sessionId": "abc123",
+        "collectToken": "...",
         "data": [...],        # raw Google Maps array or parsed leads
         "raw": ")]}'...",     # raw string
         "enrich": true        # whether to enrich immediately
@@ -88,8 +111,15 @@ class GmapsCollectView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        # If user is authenticated, ensure they own the session
-        if request.user and request.user.is_authenticated:
+        token = request.data.get("collectToken") or request.headers.get("X-Collect-Token")
+        if token:
+            token_sid, token_uid = verify_collect_token(token)
+            if token_sid != session.session_id or (getattr(session, "user_id", None) and session.user_id != token_uid):
+                return Response(
+                    {"error": "Invalid or expired collect token."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+        elif request.user and request.user.is_authenticated:
             if getattr(session, "user_id", None) not in (None, request.user.pk):
                 return Response(
                     {"error": "You do not own this scrape session."},
