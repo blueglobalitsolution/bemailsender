@@ -255,14 +255,6 @@
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuu+kTCBMMC9yHDIxfyhhDG6vD8jGJGRoVCjudYLfNQNqxC5BrWlCZB57WlHO/nU+DrOtRkLxC8Kaa9iuGnvuZl/zHBAmzaln7MklFzuJ7FL//WKywN3nElWX2cfqdtoAbGryRlD9oBvnKo6iio9Ereb/S576rIC2qeji19gW7/afHKETVFWgdCvQAWDJ5b5bdE8kHGar3EcnzGcI6NDE7tVcjEhlMkIjMN2IB0BfR3Bz9C1Bwu+tNkH1GpL04ejC16+KG1pnUih8CU0iHHMS0lNL1v+G7GF8eCVVbHRzIc0mc9/Z7p7w9LyZK4+tH3wvvJ99kjGtHo7e1bN8sWeiowIDAQAB",
   "host_permissions": [
     "https://*/*",
-    "http://localhost/*",
-    "http://127.0.0.1/*",
-    "http://localhost:4040/*",
-    "http://127.0.0.1:4040/*",
-    "http://localhost:8000/*",
-    "http://127.0.0.1:8000/*",
-    "http://localhost:8010/*",
-    "http://127.0.0.1:8010/*",
     "https://mailer.blueglobaltechnology.com/*"
   ],
   "oauth2": {

@@ -118,13 +118,7 @@ function getBemailSenderBases() {
       return [stored];
     }
   } catch(e) {}
-  return [
-    'https://mailer.blueglobaltechnology.com',
-    'http://127.0.0.1:4040',
-    'http://localhost:4040',
-    'http://127.0.0.1:8000',
-    'http://localhost:8000'
-  ];
+  return ['https://mailer.blueglobaltechnology.com'];
 }
 async function sendToBemailSender(endpoint, body) {
   const bases = getBemailSenderBases();
