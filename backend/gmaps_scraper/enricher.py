@@ -41,6 +41,22 @@ def is_valid_email(email: str) -> bool:
     return bool(EMAIL_REGEX.match(email))
 
 
+def decode_cloudflare_email(encoded: str) -> str:
+    """
+    Decode a Cloudflare-obfuscated email (cfemail / email-protection).
+    Format: first byte is the XOR key, remaining bytes are the email chars.
+    """
+    try:
+        raw = bytes.fromhex(encoded.strip())
+        if len(raw) < 2:
+            return ""
+        key = raw[0]
+        decoded = "".join(chr(byte ^ key) for byte in raw[1:])
+        return decoded if is_valid_email(decoded) else ""
+    except (ValueError, TypeError):
+        return ""
+
+
 def _is_public_ip(ip: ipaddress._BaseAddress) -> bool:
     mapped = getattr(ip, "ipv4_mapped", None)
     if mapped is not None:
@@ -123,6 +139,20 @@ async def crawl_url(client: httpx.AsyncClient, target_url: str) -> Dict[str, Any
                 if is_valid_email(clean):
                     result["emails"].add(clean.lower())
 
+            # 1b. Cloudflare email-protection links: /cdn-cgi/l/email-protection#<hex>
+            cf_match = re.search(r"email-protection#?([0-9a-fA-F]{8,})", href, re.IGNORECASE)
+            if cf_match:
+                decoded = decode_cloudflare_email(cf_match.group(1))
+                if decoded:
+                    result["emails"].add(decoded.lower())
+
+            # 1c. Cloudflare data-cfemail attributes on any tag
+            cf_attr = a.get("data-cfemail")
+            if cf_attr:
+                decoded = decode_cloudflare_email(cf_attr)
+                if decoded:
+                    result["emails"].add(decoded.lower())
+
             # 2. Check social links (LinkedIn company or personal profile)
             lower_href = href.lower()
             if "linkedin.com/in/" in lower_href and "linkedin" not in result["socials"]:
@@ -137,6 +167,18 @@ async def crawl_url(client: httpx.AsyncClient, target_url: str) -> Dict[str, Any
                 result["socials"]["twitter"] = href
             elif "youtube.com/" in lower_href and "youtube" not in result["socials"]:
                 result["socials"]["youtube"] = href
+
+        # 2b. Cloudflare data-cfemail on any element (spans, divs, etc.)
+        for tag in soup.find_all(attrs={"data-cfemail": True}):
+            decoded = decode_cloudflare_email(tag.get("data-cfemail"))
+            if decoded:
+                result["emails"].add(decoded.lower())
+
+        # 2c. Cloudflare obfuscated emails inside raw HTML/scripts
+        for cf_match in re.finditer(r"(?:email-protection#?|data-cfemail=[\"']?)([0-9a-fA-F]{8,})", html, re.IGNORECASE):
+            decoded = decode_cloudflare_email(cf_match.group(1))
+            if decoded:
+                result["emails"].add(decoded.lower())
 
         # 3. Regex scan for emails in raw HTML body
         for em in EMAIL_REGEX.findall(html):
@@ -194,11 +236,30 @@ async def enrich_single_lead(client: httpx.AsyncClient, lead: Dict[str, Any]) ->
     # 1. Crawl Homepage
     scraped = await crawl_url(client, website)
 
-    # 2. If no email found on homepage, crawl /contact or /about
+    # 2. If no email found on homepage, discover real contact/about links from the
+    #    homepage HTML instead of guessing fixed paths (which are often 404).
     if not scraped["emails"] or not scraped.get("decision_makers"):
         origin = f"{parsed.scheme}://{parsed.netloc}"
-        for subpath in ["/contact", "/contact-us", "/about", "/about-us"]:
-            contact_url = urljoin(origin, subpath)
+        candidates = ["/contact", "/contact-us", "/about", "/about-us"]
+
+        # Discover actual internal links whose text/href mentions contact/about/email.
+        try:
+            home_res = await _get_public(client, website)
+            if home_res is not None and home_res.status_code < 400:
+                home_soup = BeautifulSoup(home_res.text, "html.parser")
+                for a in home_soup.find_all("a", href=True):
+                    href = a["href"].strip()
+                    label = (a.get_text(" ", strip=True) or "").lower()
+                    haystack = f"{href} {label}".lower()
+                    if any(k in haystack for k in ("contact", "about", "email", "enquiry", "reach-us")):
+                        full = urljoin(str(home_res.url), href)
+                        if is_public_http_url(full) and full not in candidates:
+                            candidates.append(full)
+        except Exception:
+            pass
+
+        for candidate in candidates:
+            contact_url = urljoin(origin, candidate) if candidate.startswith("/") else candidate
             sub_res = await crawl_url(client, contact_url)
             scraped["emails"].update(sub_res["emails"])
             for dm in sub_res.get("decision_makers", []):
