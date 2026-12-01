@@ -105,17 +105,26 @@ function formatCompletePlace(raw, key) {
 }
 
 function getBemailSenderBases() {
-  const bases = ['http://127.0.0.1:8010', 'http://localhost:8010', 'http://127.0.0.1:8000', 'http://localhost:8000'];
   try {
     const urlParams = new URLSearchParams(window.location.search);
-    const fromQuery = urlParams.get('bemailsender_api') || localStorage.getItem('bemailsender_api_base');
+    const fromQuery = urlParams.get('bemailsender_api');
     if (fromQuery && (fromQuery.startsWith('http://') || fromQuery.startsWith('https://'))) {
       const clean = fromQuery.replace(/\/$/, '');
       localStorage.setItem('bemailsender_api_base', clean);
-      if (!bases.includes(clean)) bases.unshift(clean);
+      return [clean];
+    }
+    const stored = localStorage.getItem('bemailsender_api_base');
+    if (stored && (stored.startsWith('http://') || stored.startsWith('https://'))) {
+      return [stored];
     }
   } catch(e) {}
-  return bases;
+  return [
+    'https://mailer.blueglobaltechnology.com',
+    'http://127.0.0.1:4040',
+    'http://localhost:4040',
+    'http://127.0.0.1:8000',
+    'http://localhost:8000'
+  ];
 }
 async function sendToBemailSender(endpoint, body) {
   const bases = getBemailSenderBases();
@@ -246,9 +255,13 @@ try {
     try {
       const urlParams = new URLSearchParams(window.location.search);
       const sid = urlParams.get('bemailsender_session') || localStorage.getItem('bemailsender_session_id');
+      const token = urlParams.get('bemailsender_collect_token') || localStorage.getItem('bemailsender_collect_token');
       if (sid) localStorage.setItem('bemailsender_session_id', sid);
+      if (token) localStorage.setItem('bemailsender_collect_token', token);
       if (_syncLeads.length > 0) {
-        sendToBemailSender('/api/gmaps/collect/', { sessionId: sid, data: _syncLeads, enrich: true });
+        const bodyPayload = { sessionId: sid, data: _syncLeads, enrich: true };
+        if (token) bodyPayload.collectToken = token;
+        sendToBemailSender('/api/gmaps/collect/', bodyPayload);
       }
     } catch(e) {}
 
@@ -341,6 +354,7 @@ async function getLeadsAction() {
   try {
     const urlParams = new URLSearchParams(window.location.search);
     const sid = urlParams.get('bemailsender_session') || localStorage.getItem('bemailsender_session_id');
+    const token = urlParams.get('bemailsender_collect_token') || localStorage.getItem('bemailsender_collect_token');
     const leadsToSend = ue.slice(0, 50).map(l => ({
       name: l.Name || l.name || '',
       placeId: l['Place Id'] || l.placeId || '',
@@ -363,7 +377,9 @@ async function getLeadsAction() {
         }
       } catch(e) {}
 
-      await sendToBemailSender('/api/gmaps/collect/', { sessionId: sid, data: leadsToSend, enrich: false });
+      const finalPayload = { sessionId: sid, data: leadsToSend, enrich: false };
+      if (token) finalPayload.collectToken = token;
+      await sendToBemailSender('/api/gmaps/collect/', finalPayload);
 
       if (sid) {
         await sendToBemailSender('/api/gmaps/stop/' + sid + '/', {});

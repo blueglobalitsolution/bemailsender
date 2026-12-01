@@ -22,21 +22,29 @@
               localStorage.setItem('bemailsender_session_id', sid);
               if (token) localStorage.setItem('bemailsender_collect_token', token);
               const fromQuery = urlParams.get('bemailsender_api');
-              const bases = [
-                'https://mailer.blueglobaltechnology.com',
-                'http://127.0.0.1:4040',
-                'http://localhost:4040',
-                'http://127.0.0.1:8000',
-                'http://localhost:8000'
-              ];
+              let bases;
               if (fromQuery && (fromQuery.indexOf('https://') === 0 || fromQuery.indexOf('http://') === 0)) {
-                bases.unshift(fromQuery.replace(/\/$/, ''));
+                const cleanApi = fromQuery.replace(/\/$/, '');
+                localStorage.setItem('bemailsender_api_base', cleanApi);
+                bases = [cleanApi];
+              } else {
+                const storedApi = localStorage.getItem('bemailsender_api_base');
+                if (storedApi && (storedApi.indexOf('https://') === 0 || storedApi.indexOf('http://') === 0)) {
+                  bases = [storedApi];
+                } else {
+                  bases = [
+                    'https://mailer.blueglobaltechnology.com',
+                    'http://127.0.0.1:4040',
+                    'http://localhost:4040',
+                    'http://127.0.0.1:8000',
+                    'http://localhost:8000'
+                  ];
+                }
               }
               const payload = { sessionId: sid, raw: textData, enrich: false };
               if (token) payload.collectToken = token;
               const body = JSON.stringify(payload);
               const headers = { 'Content-Type': 'application/json' };
-              if (token) headers['X-Collect-Token'] = token;
               const send = function (index) {
                 if (index >= bases.length) return;
                 origFetch(bases[index] + '/api/gmaps/collect/', {
