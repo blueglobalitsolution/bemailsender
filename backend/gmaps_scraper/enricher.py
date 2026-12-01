@@ -4,6 +4,7 @@ Asynchronously crawls websites to discover verified emails and social media link
 """
 
 import asyncio
+import random
 import re
 from typing import Any, Dict, List, Set
 import ipaddress
@@ -11,6 +12,14 @@ import socket
 from urllib.parse import urljoin, urlparse
 import httpx
 from bs4 import BeautifulSoup
+
+# Rotating user agents to reduce simple bot rate-limiting.
+USER_AGENTS = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+]
 
 # In-memory cache to prevent re-scraping the same domain multiple times
 _enrichment_cache: Dict[str, Dict[str, Any]] = {}
@@ -95,16 +104,17 @@ def is_public_http_url(target_url: str) -> bool:
 async def _get_public(client: httpx.AsyncClient, target_url: str, hops: int = 0):
     if hops > 2 or not is_public_http_url(target_url):
         return None
+    # Small jitter between requests reduces bursty load on target sites.
+    if hops == 0:
+        await asyncio.sleep(random.uniform(0.05, 0.35))
     res = await client.get(
         target_url,
         timeout=6.0,
         follow_redirects=False,
         headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-            ),
+            "User-Agent": random.choice(USER_AGENTS),
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
         },
     )
     if res.status_code in (301, 302, 303, 307, 308):
@@ -113,6 +123,30 @@ async def _get_public(client: httpx.AsyncClient, target_url: str, hops: int = 0)
             return None
         return await _get_public(client, urljoin(str(res.url), location), hops + 1)
     return res
+
+
+async def search_email_via_ddg(client: httpx.AsyncClient, domain: str, name: str = "") -> List[str]:
+    """Last-resort: search DuckDuckGo HTML results for an email on this domain."""
+    emails: List[str] = []
+    if not domain:
+        return emails
+    query = f'site:{domain} "@"'
+    if name:
+        query += f' "{name[:40]}"'
+    try:
+        res = await client.get(
+            "https://html.duckduckgo.com/html/",
+            params={"q": query},
+            timeout=8.0,
+            headers={"User-Agent": random.choice(USER_AGENTS)},
+        )
+        if res.status_code == 200:
+            for em in EMAIL_REGEX.findall(res.text):
+                if is_valid_email(em) and domain.split(".")[0] in em.lower():
+                    emails.append(em.lower())
+    except Exception:
+        pass
+    return list(dict.fromkeys(emails))[:5]
 
 
 async def crawl_url(client: httpx.AsyncClient, target_url: str) -> Dict[str, Any]:
@@ -251,6 +285,10 @@ async def enrich_single_lead(client: httpx.AsyncClient, lead: Dict[str, Any]) ->
                     href = a["href"].strip()
                     label = (a.get_text(" ", strip=True) or "").lower()
                     haystack = f"{href} {label}".lower()
+                    # Cloudflare email-protection links contain hex payloads, not
+                    # real pages — crawling them just produces 404 noise.
+                    if "cdn-cgi" in haystack or "email-protection" in haystack or "javascript:" in haystack:
+                        continue
                     if any(k in haystack for k in ("contact", "about", "email", "enquiry", "reach-us")):
                         full = urljoin(str(home_res.url), href)
                         if is_public_http_url(full) and full not in candidates:
@@ -270,6 +308,22 @@ async def enrich_single_lead(client: httpx.AsyncClient, lead: Dict[str, Any]) ->
                     scraped["socials"][soc_k] = soc_v
             if scraped["emails"] and scraped.get("decision_makers"):
                 break
+
+    # Step 6: last-resort fallbacks for JS-rendered or hidden emails.
+    if not scraped["emails"]:
+        browser_res = await enrich_with_browser(client, website, cache_key)
+        for em in browser_res["emails"]:
+            scraped["emails"].add(em)
+        for k, v in browser_res["socials"].items():
+            scraped["socials"].setdefault(k, v)
+        for dm in browser_res["decision_makers"]:
+            if dm not in scraped.setdefault("decision_makers", []):
+                scraped["decision_makers"].append(dm)
+
+    if not scraped["emails"]:
+        found = await search_email_via_ddg(client, cache_key, lead.get("name", ""))
+        for em in found:
+            scraped["emails"].add(em)
 
     all_emails = sorted(list(scraped["emails"]))
     primary_email = all_emails[0] if all_emails else ""
@@ -297,6 +351,53 @@ async def enrich_single_lead(client: httpx.AsyncClient, lead: Dict[str, Any]) ->
     _enrichment_cache[cache_key] = enriched_data
     lead.update(enriched_data)
     return lead
+
+
+async def enrich_with_browser(client: httpx.AsyncClient, website: str, domain: str) -> Dict[str, Any]:
+    """Fallback for JS-rendered sites: run a headless browser and parse rendered DOM."""
+    result: Dict[str, Any] = {"emails": set(), "socials": {}, "decision_makers": []}
+    try:
+        from playwright.async_api import async_playwright
+    except ImportError:
+        return result
+    browser = None
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True, args=["--no-sandbox"])
+            page = await browser.new_page(user_agent=random.choice(USER_AGENTS))
+            await page.goto(website, wait_until="domcontentloaded", timeout=12000)
+            try:
+                await page.wait_for_load_state("networkidle", timeout=5000)
+            except Exception:
+                pass
+            html = await page.content()
+            parsed = await crawl_url(client, website)
+            # Re-parse the JS-rendered HTML with the same extraction logic.
+            soup = BeautifulSoup(html, "html.parser")
+            for a in soup.find_all("a", href=True):
+                href = a["href"].strip()
+                if href.lower().startswith("mailto:"):
+                    em = href[7:].split("?")[0].strip()
+                    if is_valid_email(em):
+                        result["emails"].add(em.lower())
+            for em in EMAIL_REGEX.findall(html):
+                if is_valid_email(em):
+                    result["emails"].add(em.lower())
+            # Carry over social links / decision makers from the static parse.
+            for k, v in parsed.get("socials", {}).items():
+                result["socials"].setdefault(k, v)
+            for dm in parsed.get("decision_makers", []):
+                if dm not in result["decision_makers"]:
+                    result["decision_makers"].append(dm)
+    except Exception:
+        pass
+    finally:
+        if browser is not None:
+            try:
+                await browser.close()
+            except Exception:
+                pass
+    return result
 
 
 async def enrich_leads_batch(leads: List[Dict[str, Any]], concurrency: int = 10) -> List[Dict[str, Any]]:

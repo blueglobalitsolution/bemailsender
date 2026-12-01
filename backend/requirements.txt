@@ -8,4 +8,5 @@ gunicorn
 cryptography>=42.0.0
 beautifulsoup4>=4.12.0
 httpx>=0.27.0
-dnspython>=2.4.0
+dnspython>=2.4.0
+playwright>=1.40.0
