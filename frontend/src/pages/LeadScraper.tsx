@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Phone,
   Search,
@@ -94,6 +94,7 @@ export default function LeadScraper() {
   const [gmapsProgress, setGmapsProgress] = useState<{ count: number; target: number } | null>(null);
   const gmapsPopupRef = React.useRef<Window | null>(null);
   const pollIntervalRef = React.useRef<any>(null);
+  const noDataWarnTimerRef = React.useRef<number | null>(null);
 
   // Results & Qualification (Step 2: AI Qualification)
   const [leads, setLeads] = useState<ScrapedLead[]>([]);
@@ -113,6 +114,34 @@ export default function LeadScraper() {
   const [csvListName, setCsvListName] = useState("");
   const [savingCsv, setSavingCsv] = useState(false);
 
+  // Fallback #1: on page load, fetch this user's saved leads from the central API.
+  // Leads stay visible even if the extension is closed / outdated / offline.
+  useEffect(() => {
+    let cancelled = false;
+    const loadSavedLeads = async () => {
+      try {
+        const res = await apiFetch("/api/gmaps/v1/sortleads/");
+        if (!res.ok) return;
+        const data = await res.json();
+        const sessions: any[] = data.sessions || [];
+        if (cancelled || sessions.length === 0) return;
+        // Show the most recent session's leads first.
+        const newest = sessions[0];
+        const saved: ScrapedLead[] = (newest.leads || []).map(mapLead);
+        if (saved.length > 0) {
+          applyLeads(saved);
+          setSearchedOnce(true);
+          setQualificationDone(false);
+        }
+      } catch (e) {
+        // Silent fallback — live scraping still works.
+      }
+    };
+    loadSavedLeads();
+    return () => { cancelled = true; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const getEffectiveQuery = () => {
     if (isCustomCategory) {
       return query.trim();
@@ -121,11 +150,41 @@ export default function LeadScraper() {
     return found?.query || query.trim();
   };
 
+  // Shared mapper: backend lead -> UI lead (used by live stream and saved-leads fallback)
+  const mapLead = (l: any): ScrapedLead => ({
+    name: l.name,
+    website: l.website,
+    domain: l.domain,
+    email: l.email || "",
+    all_emails: l.all_emails || (l.email ? [l.email] : []),
+    description: `${l.fullAddress || ""} | Phone: ${l.phone || "N/A"} | Rating: ⭐ ${l.averageRating || "N/A"} (${l.reviewCount || 0} reviews)`,
+    about_text: l.fullAddress,
+    is_enriched: l.is_enriched || !!l.email,
+    technologies: l.categories || [],
+    linkedin_url: l.linkedin_url || l.linkedin || "",
+    twitter_url: l.twitter || "",
+    decision_maker_name: l.decision_maker_name || "",
+    phone: l.phone || "",
+    fullAddress: l.fullAddress || "",
+    summary: l.fullAddress,
+  });
+
+  const applyLeads = (mapped: ScrapedLead[]) => {
+    setLeads(mapped);
+    const withEmail = new Set<number>();
+    mapped.forEach((l, idx) => { if (l.email) withEmail.add(idx); });
+    setSelectedLeads(withEmail);
+  };
+
   const stopGmapsScrape = async (sid?: string) => {
     const id = sid || gmapsSessionId;
     if (pollIntervalRef.current) {
       clearInterval(pollIntervalRef.current);
       pollIntervalRef.current = null;
+    }
+    if (noDataWarnTimerRef.current !== null) {
+      window.clearTimeout(noDataWarnTimerRef.current);
+      noDataWarnTimerRef.current = null;
     }
     if (gmapsPopupRef.current && !gmapsPopupRef.current.closed) {
       try { gmapsPopupRef.current.close(); } catch(e) {}
@@ -188,43 +247,57 @@ export default function LeadScraper() {
 
       toast.success("Google Maps window opened. Leave it open while leads come in.");
 
+      // Fallback #2: warn if the extension has not sent any data after ~15s.
+      let warnedNoData = false;
+      const warnTimer = window.setTimeout(() => {
+        if (!warnedNoData) {
+          toast.error("Leads nahi aa rahe. Naya extension ZIP install/reload karein aur Maps window khula rakhein.");
+          warnedNoData = true;
+        }
+      }, 15000);
+      noDataWarnTimerRef.current = warnTimer;
+
+      // Fallback #3: auto-recover if the session expires / becomes invalid.
+      let emptyPolls = 0;
+
       pollIntervalRef.current = setInterval(async () => {
         try {
           const streamRes = await apiFetch(`/api/gmaps/stream/${sid}/`);
-          if (!streamRes.ok) return;
+          if (!streamRes.ok) {
+            // Session expired (404/403) -> restart automatically with a fresh token.
+            emptyPolls += 1;
+            if (emptyPolls >= 3 && pollIntervalRef.current) {
+              clearInterval(pollIntervalRef.current);
+              pollIntervalRef.current = null;
+              if (noDataWarnTimerRef.current !== null) {
+                window.clearTimeout(noDataWarnTimerRef.current);
+                noDataWarnTimerRef.current = null;
+              }
+              toast.error("Scrape session expire ho gaya. Naya session shuru kar rahe hain...");
+              stopGmapsScrape(sid);
+              await handleGmapsSearch(effectiveQuery);
+            }
+            return;
+          }
 
           const streamData = await streamRes.json();
           const rawLeads: any[] = streamData.leads || [];
+          emptyPolls = 0;
 
           setGmapsProgress({ count: streamData.count, target: streamData.targetCount });
 
-          const mappedLeads: ScrapedLead[] = rawLeads.map((l: any) => ({
-            name: l.name,
-            website: l.website,
-            domain: l.domain,
-            email: l.email || "",
-            all_emails: l.all_emails || (l.email ? [l.email] : []),
-            description: `${l.fullAddress || ""} | Phone: ${l.phone || "N/A"} | Rating: ⭐ ${l.averageRating || "N/A"} (${l.reviewCount || 0} reviews)`,
-            about_text: l.fullAddress,
-            is_enriched: l.is_enriched || !!l.email,
-            technologies: l.categories || [],
-            linkedin_url: l.linkedin_url || l.linkedin || "",
-            twitter_url: l.twitter || "",
-            decision_maker_name: l.decision_maker_name || "",
-            phone: l.phone || "",
-            fullAddress: l.fullAddress || "",
-            summary: l.fullAddress,
-          }));
-
-          setLeads(mappedLeads);
-
-          const initialSelected = new Set<number>();
-          mappedLeads.forEach((l, idx) => {
-            if (l.email) initialSelected.add(idx);
-          });
-          setSelectedLeads(initialSelected);
+          const mappedLeads: ScrapedLead[] = rawLeads.map(mapLead);
+          if (mappedLeads.length > 0 && noDataWarnTimerRef.current !== null) {
+            window.clearTimeout(noDataWarnTimerRef.current);
+            noDataWarnTimerRef.current = null;
+          }
+          applyLeads(mappedLeads);
 
           if (!streamData.isActive || streamData.count >= streamData.targetCount) {
+            if (noDataWarnTimerRef.current !== null) {
+              window.clearTimeout(noDataWarnTimerRef.current);
+              noDataWarnTimerRef.current = null;
+            }
             toast.success(`Google Maps scraping complete! Found ${streamData.count} leads.`);
             stopGmapsScrape(sid);
           }
