@@ -1,56 +1,107 @@
 (function() {
   console.log('[MapsScraper] Network interceptor active (100% Complete Data Mode)');
 
+  var MAX_RAW_BYTES = 200000;      // skip oversized RPC payloads
+  var DEBOUNCE_MS = 1500;          // coalesce rapid responses into one POST
+  var pendingRaw = [];
+  var debounceTimer = null;
+  var currentBase = null;
+  var currentSid = null;
+  var currentToken = null;
+
+  // Persist failed payloads so no lead data is lost on a transient network error.
+  function queueFailed(sid, token, base, raw) {
+    try {
+      var q = JSON.parse(localStorage.getItem('bemailsender_pending') || '[]');
+      q.push({ sid: sid, token: token, base: base, raw: raw, at: Date.now() });
+      if (q.length > 20) q = q.slice(-20);
+      localStorage.setItem('bemailsender_pending', JSON.stringify(q));
+    } catch (e) {}
+  }
+
+  function flushQueue() {
+    try {
+      var q = JSON.parse(localStorage.getItem('bemailsender_pending') || '[]');
+      if (!q.length) return;
+      localStorage.removeItem('bemailsender_pending');
+      q.forEach(function (item) {
+        sendPayload(item.sid, item.token, item.base, item.raw, false);
+      });
+    } catch (e) {}
+  }
+
+  function sendPayload(sid, token, base, raw, requeue) {
+    var payload = { sessionId: sid, raw: raw, enrich: false };
+    if (token) payload.collectToken = token;
+    var body = JSON.stringify(payload);
+    origFetch(base + '/api/gmaps/collect/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: body
+    }).then(function (res) {
+      if (res.ok) flushQueue();
+    }).catch(function () {
+      if (requeue) queueFailed(sid, token, base, raw);
+    });
+  }
+
+  function flushPendingRaw() {
+    if (!currentBase || !currentSid || !pendingRaw.length) return;
+    var batch = pendingRaw.join('\n---RPC---\n');
+    pendingRaw = [];
+    sendPayload(currentSid, currentToken, currentBase, batch, true);
+  }
+
   function handleData(url, data) {
     if (!data) return;
     try {
       const urlStr = String(url || '');
       const textData = typeof data === 'string' ? data : JSON.stringify(data);
-      if (textData.length > 80) {
-        // Catch any Google Maps RPC search response
-        if (textData.includes(")]}'") || textData.includes("/*-private-token-*/") || urlStr.includes('/search') || urlStr.includes('/rpc/') || urlStr.includes('tbm=map') || textData.includes('ChIJ')) {
-          window.dispatchEvent(new CustomEvent('GOOGLE_SEARCH_API_gtbakz', {
-            detail: { url: urlStr, data: textData }
-          }));
+      if (textData.length > 80 && textData.length <= MAX_RAW_BYTES) {
+        // Only Google Maps RPC responses carrying real place data are useful.
+        var hasPlaces = textData.includes('ChIJ') || textData.includes(")]}'") ||
+          urlStr.includes('/search') || urlStr.includes('/rpc/') || urlStr.includes('tbm=map');
+        if (!hasPlaces) return;
 
-          // Direct live stream to bemailsender backend if launched with session
-          try {
-            const urlParams = new URLSearchParams(window.location.search);
-            const sid = urlParams.get('bemailsender_session') || localStorage.getItem('bemailsender_session_id');
-            const token = urlParams.get('bemailsender_collect_token') || localStorage.getItem('bemailsender_collect_token');
-            if (sid) {
-              localStorage.setItem('bemailsender_session_id', sid);
-              if (token) localStorage.setItem('bemailsender_collect_token', token);
-              const fromQuery = urlParams.get('bemailsender_api');
-              let bases;
-              if (fromQuery && (fromQuery.indexOf('https://') === 0 || fromQuery.indexOf('http://') === 0)) {
-                const cleanApi = fromQuery.replace(/\/$/, '');
-                localStorage.setItem('bemailsender_api_base', cleanApi);
-                bases = [cleanApi];
-              } else {
-                const storedApi = localStorage.getItem('bemailsender_api_base');
-                if (storedApi && (storedApi.indexOf('https://') === 0 || storedApi.indexOf('http://') === 0)) {
-                  bases = [storedApi];
-                } else {
-                  bases = ['https://mailer.blueglobaltechnology.com'];
-                }
-              }
-              const payload = { sessionId: sid, raw: textData, enrich: false };
-              if (token) payload.collectToken = token;
-              const body = JSON.stringify(payload);
-              const headers = { 'Content-Type': 'application/json' };
-              const send = function (index) {
-                if (index >= bases.length) return;
-                origFetch(bases[index] + '/api/gmaps/collect/', {
-                  method: 'POST',
-                  headers: headers,
-                  body: body
-                }).catch(function () { send(index + 1); });
-              };
-              send(0);
+        window.dispatchEvent(new CustomEvent('GOOGLE_SEARCH_API_gtbakz', {
+          detail: { url: urlStr, data: textData }
+        }));
+
+        // Direct live stream to bemailsender backend if launched with session
+        try {
+          const urlParams = new URLSearchParams(window.location.search);
+          const sid = urlParams.get('bemailsender_session') || localStorage.getItem('bemailsender_session_id');
+          const token = urlParams.get('bemailsender_collect_token') || localStorage.getItem('bemailsender_collect_token');
+          if (sid) {
+            // A new session means the old token is stale — drop it immediately.
+            var storedSid = localStorage.getItem('bemailsender_session_id');
+            if (storedSid && storedSid !== sid) {
+              localStorage.removeItem('bemailsender_collect_token');
             }
-          } catch(e) {}
-        }
+            localStorage.setItem('bemailsender_session_id', sid);
+            if (token) {
+              localStorage.setItem('bemailsender_collect_token', token);
+            } else if (storedSid && storedSid !== sid) {
+              localStorage.removeItem('bemailsender_collect_token');
+            }
+            var effectiveToken = localStorage.getItem('bemailsender_collect_token') || '';
+
+            const fromQuery = urlParams.get('bemailsender_api');
+            if (fromQuery && (fromQuery.indexOf('https://') === 0 || fromQuery.indexOf('http://') === 0)) {
+              currentBase = fromQuery.replace(/\/$/, '');
+              localStorage.setItem('bemailsender_api_base', currentBase);
+            } else {
+              currentBase = localStorage.getItem('bemailsender_api_base') || 'https://mailer.blueglobaltechnology.com';
+            }
+            currentSid = sid;
+            currentToken = effectiveToken;
+
+            // Coalesce rapid RPC responses instead of firing dozens of POSTs.
+            pendingRaw.push(textData);
+            if (debounceTimer) clearTimeout(debounceTimer);
+            debounceTimer = setTimeout(flushPendingRaw, DEBOUNCE_MS);
+          }
+        } catch (e) {}
       }
     } catch (err) {}
   }
@@ -105,4 +156,7 @@
     });
     return origSend.apply(this, arguments);
   };
+
+  // Retry any payloads left over from a previous page/session.
+  setTimeout(flushQueue, 1000);
 })();
