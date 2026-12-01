@@ -152,6 +152,9 @@ class GmapsCollectView(APIView):
         if added_count > 0:
             def bg_enrich_task(sess):
                 try:
+                    from django.db import OperationalError
+                    import time
+
                     leads_to_enrich = [l for l in sess.get_leads() if not l.get("is_enriched")]
                     if leads_to_enrich:
                         enriched_results = run_enrichment_sync(leads_to_enrich, concurrency=10)
@@ -159,9 +162,17 @@ class GmapsCollectView(APIView):
                             key = enl.get("placeId") or (enl.get("name") or "").lower()
                             if key in sess.leads_map:
                                 sess.leads_map[key].update(enl)
+                        # SQLite can briefly lock while other workers write. Retry the
+                        # final persist instead of silently dropping enriched data.
                         if getattr(sess, "_persist", None):
-                            sess._persist(sess)
-                except Exception as e:
+                            for attempt in range(5):
+                                try:
+                                    sess._persist(sess)
+                                    break
+                                except OperationalError:
+                                    if attempt < 4:
+                                        time.sleep(0.5 * (attempt + 1))
+                except Exception:
                     pass
 
             import threading

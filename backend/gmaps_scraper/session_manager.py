@@ -107,15 +107,16 @@ def _from_row(row) -> ScrapingSession:
         Model = _db_model()
         if Model is None:
             return
-        from django.db import transaction
         from django.utils import timezone as dj_timezone
-        with transaction.atomic():
-            locked = Model.objects.select_for_update().get(pk=current._row_id)
-            locked.leads = list(current.leads_map.values())
-            locked.seen_names = list(current.seen_names)
-            locked.is_active = current.is_active
-            locked.updated_at = dj_timezone.now()
-            locked.save(update_fields=["leads", "seen_names", "is_active", "updated_at"])
+        # SQLite: a single UPDATE statement is atomic on its own. Avoid
+        # select_for_update()/atomic() here — they hold a write lock for the
+        # whole transaction and cause "database is locked" under concurrency.
+        Model.objects.filter(pk=current._row_id).update(
+            leads=list(current.leads_map.values()),
+            seen_names=list(current.seen_names),
+            is_active=current.is_active,
+            updated_at=dj_timezone.now(),
+        )
 
     session._persist = persist
     return session
