@@ -155,7 +155,12 @@ class GmapsCollectView(APIView):
                     from django.db import OperationalError
                     import time
 
-                    leads_to_enrich = [l for l in sess.get_leads() if not l.get("is_enriched")]
+                    # Re-enrich leads that are marked enriched but still have no email —
+                    # older runs marked is_enriched=True even when extraction failed.
+                    leads_to_enrich = [
+                        l for l in sess.get_leads()
+                        if not l.get("is_enriched") or not l.get("email")
+                    ]
                     if leads_to_enrich:
                         enriched_results = run_enrichment_sync(leads_to_enrich, concurrency=10)
                         for enl in enriched_results:
