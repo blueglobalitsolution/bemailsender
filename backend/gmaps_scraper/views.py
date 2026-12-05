@@ -2,8 +2,11 @@
 Django REST Framework API views for Google Maps Scraper and Enrichment Engine.
 """
 
+import csv
 import gzip
+import io
 import json
+import datetime
 from typing import Any, Dict
 from django.core.signing import Signer, BadSignature
 from rest_framework import status
@@ -384,4 +387,70 @@ class GmapsStopSessionView(APIView):
                 "totalCollected": len(session.leads_map),
             },
             status=status.HTTP_200_OK,
+        )
+
+
+class GmapsSaveSessionLeadsView(APIView):
+    permission_classes = [IsAuthenticated, FeaturePermission]
+    required_feature = "scrape"
+    """
+    POST /api/gmaps/save-session/
+    Saves all leads from a scrape session directly into the user's Leads (SavedCsv).
+    Payload: { "sessionId": "..." }  (no name needed — generated automatically)
+    """
+
+    def post(self, request):
+        session_id = request.data.get("sessionId")
+        session = get_session(session_id) if session_id else None
+        if not session:
+            return Response({"error": "Session not found."}, status=status.HTTP_404_NOT_FOUND)
+        if getattr(session, "user_id", None) not in (None, request.user.pk):
+            return Response({"error": "You do not own this scrape session."}, status=status.HTTP_403_FORBIDDEN)
+
+        leads = list(session.leads_map.values())
+        if not leads:
+            return Response({"error": "No leads to save."}, status=status.HTTP_400_BAD_REQUEST)
+
+        from campaigns.models import SavedCsv
+
+        columns = [
+            "business_name", "email", "phone", "website",
+            "full_address", "linkedin_url", "decision_maker_name"
+        ]
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(columns)
+        for lead in leads:
+            full_addr = lead.get("fullAddress", "") or lead.get("about_text", "") or lead.get("description", "")
+            phone = lead.get("phone", "")
+            if not phone and "Phone: " in full_addr:
+                try:
+                    phone = full_addr.split("Phone: ")[1].split("|")[0].strip()
+                except Exception:
+                    pass
+            if " | Phone:" in full_addr:
+                full_addr = full_addr.split(" | Phone:")[0].strip()
+            writer.writerow([
+                lead.get("name", ""), lead.get("email", ""), phone,
+                lead.get("website", ""), str(full_addr).replace("\n", " "),
+                lead.get("linkedin_url", "") or lead.get("linkedin", ""),
+                lead.get("decision_maker_name", ""),
+            ])
+
+        name = f"{session.query[:60] or 'Google Maps Leads'} - {datetime.datetime.now().strftime('%b %d, %Y %H:%M')}"
+        base_name, counter = name, 1
+        while SavedCsv.objects.filter(user=request.user, name=name).exists():
+            name = f"{base_name} ({counter})"
+            counter += 1
+
+        SavedCsv.objects.create(
+            user=request.user,
+            name=name,
+            csv_content=output.getvalue(),
+            columns=columns,
+            row_count=len(leads),
+        )
+        return Response(
+            {"success": True, "message": f"Saved {len(leads)} leads to Leads.", "name": name, "count": len(leads)},
+            status=status.HTTP_201_CREATED,
         )

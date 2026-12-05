@@ -12,7 +12,6 @@ import {
   AlertCircle,
   Sparkles,
   ExternalLink,
-  FolderPlus,
   ShieldCheck,
   XCircle,
   UserCheck,
@@ -114,9 +113,6 @@ export default function LeadScraper() {
   const [selectedLeadForDetail, setSelectedLeadForDetail] = useState<ScrapedLead | null>(null);
   const [copiedEmail, setCopiedEmail] = useState<string | null>(null);
 
-  // Save to CSV modal
-  const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
-  const [csvListName, setCsvListName] = useState("");
   const [savingCsv, setSavingCsv] = useState(false);
 
   // Fallback #1: on page load, fetch this user's saved leads from the central API.
@@ -356,6 +352,7 @@ export default function LeadScraper() {
               noDataWarnTimerRef.current = null;
             }
             toast.success(`Google Maps scraping complete! Found ${streamData.count} leads.`);
+            if (mappedLeads.length > 0) autoSaveSession(sid); // save directly to Leads
             stopGmapsScrape(sid);
           }
         } catch (err) {
@@ -547,36 +544,26 @@ export default function LeadScraper() {
     setSelectedLeads(next);
   };
 
-  const handleSaveToCsv = async () => {
-    const chosenLeads = leads.filter((_, idx) => selectedLeads.has(idx));
-    if (chosenLeads.length === 0) {
-      toast.error("Select at least 1 lead to save");
-      return;
-    }
-
+  // Auto-save the whole session into the user's Leads list (no modal, no selection).
+  const savedSessionsRef = useRef<Set<string>>(new Set());
+  const autoSaveSession = async (sid: string) => {
+    if (!sid || savedSessionsRef.current.has(sid)) return;
+    savedSessionsRef.current.add(sid);
     setSavingCsv(true);
     try {
-      const defaultName = `${query} (${chosenLeads.length} leads)`;
-      const res = await apiFetch("/api/scraper/save-csv/", {
+      const res = await apiFetch("/api/gmaps/save-session/", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: csvListName.trim() || defaultName,
-          leads: chosenLeads,
-        }),
+        body: JSON.stringify({ sessionId: sid }),
       });
-
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || "Failed to save CSV");
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || "Failed to save leads");
       }
-
       const data = await res.json();
-      toast.success(data.message || "Leads saved to Leads list!");
-      setIsSaveModalOpen(false);
-      setCsvListName("");
+      toast.success(data.message || `${data.count} leads saved to Leads.`);
     } catch (err: any) {
-      console.error(err);
+      savedSessionsRef.current.delete(sid); // allow retry
       toast.error(err.message || "Error saving leads");
     } finally {
       setSavingCsv(false);
@@ -958,19 +945,10 @@ export default function LeadScraper() {
             </>
             )}
 
-            {/* Save to CSV Button */}
-            <button
-              type="button"
-              onClick={() => {
-                const queryParts = [query, location].filter(Boolean).join(" in ");
-                setCsvListName(`${queryParts} Leads`);
-                setIsSaveModalOpen(true);
-              }}
-              disabled={selectedLeads.size === 0}
-              className="bg-white hover:bg-[#CBD5E1] disabled:opacity-40 text-black font-bold text-xs px-3.5 py-2 rounded-lg flex items-center gap-1.5 transition-all cursor-pointer shadow-md"
-            >
-              <Download className="w-3.5 h-3.5" /> Save {selectedLeads.size} to CSV
-            </button>
+            {/* Leads are saved automatically to your Leads list when scraping finishes. */}
+            <span className="text-[11px] text-emerald-400 font-medium flex items-center gap-1.5">
+              <CheckCircle className="w-3.5 h-3.5" /> Auto-saved to Leads
+            </span>
           </div>
         </div>
       )}
@@ -1143,61 +1121,6 @@ export default function LeadScraper() {
               Showing <strong className="text-white">{leads.length}</strong> leads from{" "}
               <strong className="text-emerald-400">{location || "all locations"}</strong>
             </span>
-          </div>
-        </div>
-      )}
-
-      {/* Save Leads to CSV Modal */}
-      {isSaveModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 animate-in fade-in">
-          <div className="bg-[#1C2227] border border-[#2C353D] rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-[#2C353D] pb-3">
-              <h3 className="text-base font-bold text-white flex items-center gap-2">
-                <FolderPlus className="w-4 h-4 text-emerald-400" /> Save {selectedLeads.size} Leads as CSV
-              </h3>
-              <button
-                onClick={() => setIsSaveModalOpen(false)}
-                className="text-[#8E9BA8] hover:text-white p-1 rounded-md"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-[#CBD5E1] mb-1.5">
-                Saved List Name *
-              </label>
-              <input
-                type="text"
-                value={csvListName}
-                onChange={(e) => setCsvListName(e.target.value)}
-                placeholder="e.g. Austin Dentists Campaign Leads"
-                className="w-full bg-[#161B1F] border border-[#2C353D] rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-white transition-all placeholder-[#64748B]"
-                required
-              />
-              <p className="text-[11px] text-[#8E9BA8] mt-1.5">
-                This list will be saved into <strong>Leads</strong> and will be ready to select in the <strong>Automation Wizard</strong>.
-              </p>
-            </div>
-
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setIsSaveModalOpen(false)}
-                className="px-4 py-2 border border-[#2C353D] bg-[#222930] hover:bg-[#2C353D] text-[#CBD5E1] hover:text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={savingCsv || !csvListName.trim()}
-                onClick={handleSaveToCsv}
-                className="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-black font-bold text-xs rounded-lg flex items-center gap-2 transition-all cursor-pointer shadow-md"
-              >
-                {savingCsv ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle className="w-3.5 h-3.5" />}
-                Save & Add to Audience
-              </button>
-            </div>
           </div>
         </div>
       )}
