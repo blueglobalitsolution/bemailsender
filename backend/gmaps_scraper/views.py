@@ -163,7 +163,7 @@ class GmapsCollectView(APIView):
                         if not l.get("is_enriched") or not l.get("email")
                     ]
                     if leads_to_enrich:
-                        enriched_results = run_enrichment_sync(leads_to_enrich, concurrency=10)
+                        enriched_results = run_enrichment_sync(leads_to_enrich, concurrency=3)
                         for enl in enriched_results:
                             key = enl.get("placeId") or (enl.get("name") or "").lower()
                             if key in sess.leads_map:
@@ -266,7 +266,7 @@ class GmapsEnrichView(APIView):
         if not leads:
             return Response({"success": True, "leads": []}, status=status.HTTP_200_OK)
 
-        enriched = run_enrichment_sync(leads, concurrency=10)
+        enriched = run_enrichment_sync(leads, concurrency=3)
         return Response({"success": True, "leads": enriched}, status=status.HTTP_200_OK)
 
 
@@ -309,10 +309,11 @@ class GmapsCommandPostView(APIView):
             )
 
         token = generate_collect_token(session_id, request.user.pk)
+        new_count = min((row.command_count if row else 0) + 1, 3)
         GmapsSession.objects.filter(session_id=session_id).update(
-            command_at=now, command_token=token
+            command_at=now, command_token=token, command_count=new_count
         )
-        return Response({"success": True, "command": "fetch_more"}, status=status.HTTP_200_OK)
+        return Response({"success": True, "command": "fetch_more", "queued": new_count}, status=status.HTTP_200_OK)
 
 
 class GmapsCommandPollView(APIView):
@@ -337,13 +338,14 @@ class GmapsCommandPollView(APIView):
             return Response({"error": "Invalid token."}, status=status.HTTP_403_FORBIDDEN)
 
         issued_at = row.command_at
+        count = row.command_count or 1
         # Consume the command (shared across workers) and expire if older than 60s.
         GmapsSession.objects.filter(session_id=session_id).update(
-            command_at=None, command_token=""
+            command_at=None, command_token="", command_count=0
         )
         if _time.time() - issued_at > 60:
             return Response({"command": None}, status=status.HTTP_200_OK)
-        return Response({"command": "fetch_more", "issuedAt": issued_at}, status=status.HTTP_200_OK)
+        return Response({"command": "fetch_more", "count": count, "issuedAt": issued_at}, status=status.HTTP_200_OK)
 
 
 class GmapsStopSessionView(APIView):

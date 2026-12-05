@@ -93,6 +93,10 @@ export default function LeadScraper() {
   const [gmapsSessionId, setGmapsSessionId] = useState<string | null>(null);
   const [gmapsProgress, setGmapsProgress] = useState<{ count: number; target: number } | null>(null);
   const [fetchMoreBusy, setFetchMoreBusy] = useState(false);
+  const [extensionIdle, setExtensionIdle] = useState(false);
+  const lastCountRef = useRef(0);
+  const lastChangeRef = useRef(Date.now());
+  const lastAutoCommandRef = useRef(0);
   const gmapsPopupRef = React.useRef<Window | null>(null);
   const pollIntervalRef = React.useRef<any>(null);
   const noDataWarnTimerRef = React.useRef<number | null>(null);
@@ -201,8 +205,8 @@ export default function LeadScraper() {
   };
 
   // Ask the companion extension to scroll Google Maps and load fresh leads.
-  const fetchMoreLeads = async () => {
-    if (!gmapsSessionId || fetchMoreBusy) return;
+  const fetchMoreLeads = async (silent = false) => {
+    if (!gmapsSessionId || fetchMoreBusy) return false;
     setFetchMoreBusy(true);
     try {
       const res = await apiFetch("/api/gmaps/command/", {
@@ -211,17 +215,17 @@ export default function LeadScraper() {
         body: JSON.stringify({ sessionId: gmapsSessionId, type: "fetch_more" }),
       });
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        if (res.status === 429) {
-          toast.error("Thoda wait karein, phir dobara try karein.");
-        } else {
-          toast.error(err.error || "Extension ko command nahi bhej paaye.");
+        if (!silent) {
+          const err = await res.json().catch(() => ({}));
+          toast.error(res.status === 429 ? "Thoda wait karein, phir dobara try karein." : (err.error || "Extension ko command nahi bhej paaye."));
         }
-        return;
+        return false;
       }
-      toast.success("Extension ko nayi leads dhoondhne ka ishara de diya gaya.");
+      if (!silent) toast.success("Extension ko nayi leads dhoondhne ka ishara de diya gaya.");
+      return true;
     } catch (err: any) {
-      toast.error(err.message || "Command bhejne me error aaya.");
+      if (!silent) toast.error(err.message || "Command bhejne me error aaya.");
+      return false;
     } finally {
       setFetchMoreBusy(false);
     }
@@ -311,6 +315,26 @@ export default function LeadScraper() {
           const streamData = await streamRes.json();
           const rawLeads: any[] = streamData.leads || [];
           emptyPolls = 0;
+
+          // Track lead-count stagnation and ask the extension for more automatically.
+          const nowMs = Date.now();
+          if (streamData.count !== lastCountRef.current) {
+            lastCountRef.current = streamData.count;
+            lastChangeRef.current = nowMs;
+            setExtensionIdle(false);
+          }
+          const stagnantMs = nowMs - lastChangeRef.current;
+          if (stagnantMs > 30000) setExtensionIdle(true);
+          if (
+            streamData.isActive &&
+            streamData.count < streamData.targetCount &&
+            stagnantMs >= 10000 &&
+            nowMs - lastAutoCommandRef.current > 12000
+          ) {
+            lastAutoCommandRef.current = nowMs;
+            lastChangeRef.current = nowMs;
+            fetchMoreLeads(true);
+          }
 
           setGmapsProgress({ count: streamData.count, target: streamData.targetCount });
 
@@ -679,12 +703,17 @@ export default function LeadScraper() {
                 <p className="text-xs text-emerald-400/80">
                   Collected {gmapsProgress.count} / {gmapsProgress.target} verified leads from Google Maps
                 </p>
+                {extensionIdle && (
+                  <p className="text-xs text-amber-400 mt-1">
+                    Extension 30 sec se naya data nahi de rahi — Maps window khula rakhein ya ZIP reload karein.
+                  </p>
+                )}
               </div>
             </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={fetchMoreLeads}
+                onClick={() => fetchMoreLeads()}
                 disabled={fetchMoreBusy}
                 title="Extension se Google Maps me scroll karke nayi leads mangayein"
                 className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black text-xs font-bold rounded-lg transition-all"

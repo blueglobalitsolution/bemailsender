@@ -67,9 +67,19 @@
         target.scrollTop = target.scrollHeight;
         window.scrollBy(0, 1200);
       } else {
+        // Fallback selectors in case Maps changed its DOM.
+        window.scrollTo(0, document.body.scrollHeight);
         window.scrollBy(0, 1600);
       }
       console.log('[MapsScraper] Scrolled Maps for more leads.');
+      // Confidence check: if no fresh RPC arrives within 2.5s, try one more scroll.
+      setTimeout(function () {
+        if (!pendingRaw.length) {
+          window.scrollBy(0, -800);
+          window.scrollTo(0, document.body.scrollHeight);
+          console.log('[MapsScraper] Retry scroll (no fresh RPC detected).');
+        }
+      }, 2500);
     } catch (e) {}
   }
 
@@ -80,7 +90,12 @@
       headers: { 'Accept': 'application/json' }
     }).then(function (res) { return res.ok ? res.json() : null; })
       .then(function (data) {
-        if (data && data.command === 'fetch_more') scrollMapsForMore();
+        if (data && data.command === 'fetch_more') {
+          var times = Math.min(data.count || 1, 3);
+          for (var i = 0; i < times; i++) {
+            setTimeout(scrollMapsForMore, i * 1800);
+          }
+        }
       })
       .catch(function () {});
   }

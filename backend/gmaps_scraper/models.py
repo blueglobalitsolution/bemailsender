@@ -26,6 +26,7 @@ class GmapsSession(models.Model):
     # Cross-worker fetch-more command channel (webapp -> extension).
     command_at = models.FloatField(null=True, blank=True)
     command_token = models.CharField(max_length=255, blank=True, default="")
+    command_count = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

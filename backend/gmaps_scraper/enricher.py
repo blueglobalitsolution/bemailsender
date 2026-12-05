@@ -9,7 +9,7 @@ import re
 from typing import Any, Dict, List, Set
 import ipaddress
 import socket
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlunparse
 import httpx
 from bs4 import BeautifulSoup
 
@@ -260,6 +260,10 @@ async def enrich_single_lead(client: httpx.AsyncClient, lead: Dict[str, Any]) ->
         return lead
 
     parsed = urlparse(website)
+    # Google Maps appends tracking params (utm_*, y_source, sc_cid, ...).
+    # Strip them so sites serve their canonical page (with footer email).
+    website = urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
+    parsed = urlparse(website)
     cache_key = parsed.netloc.replace("www.", "")
 
     if cache_key in _enrichment_cache:
@@ -275,6 +279,11 @@ async def enrich_single_lead(client: httpx.AsyncClient, lead: Dict[str, Any]) ->
     if not scraped["emails"] or not scraped.get("decision_makers"):
         origin = f"{parsed.scheme}://{parsed.netloc}"
         candidates = ["/contact", "/contact-us", "/about", "/about-us"]
+        # Deep location pages (/location/..., /locations/...) rarely carry an
+        # email — the clinic's root domain contact page usually does.
+        deep_path = (parsed.path or "").lower()
+        if any(k in deep_path for k in ("/location", "/locations", "/clinic", "/branch")):
+            candidates = ["/contact", "/contact-us", "/about", "/about-us"] + candidates
 
         # Discover actual internal links whose text/href mentions contact/about/email.
         try:
@@ -413,7 +422,7 @@ async def enrich_leads_batch(leads: List[Dict[str, Any]], concurrency: int = 10)
         return await asyncio.gather(*tasks)
 
 
-def run_enrichment_sync(leads: List[Dict[str, Any]], concurrency: int = 10) -> List[Dict[str, Any]]:
+def run_enrichment_sync(leads: List[Dict[str, Any]], concurrency: int = 3) -> List[Dict[str, Any]]:
     """Synchronous wrapper for Django views."""
     try:
         loop = asyncio.get_event_loop()
