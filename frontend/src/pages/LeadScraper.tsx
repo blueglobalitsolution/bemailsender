@@ -92,6 +92,7 @@ export default function LeadScraper() {
   const [showExtensionHelp, setShowExtensionHelp] = useState(false);
   const [gmapsSessionId, setGmapsSessionId] = useState<string | null>(null);
   const [gmapsProgress, setGmapsProgress] = useState<{ count: number; target: number } | null>(null);
+  const [fetchMoreBusy, setFetchMoreBusy] = useState(false);
   const gmapsPopupRef = React.useRef<Window | null>(null);
   const pollIntervalRef = React.useRef<any>(null);
   const noDataWarnTimerRef = React.useRef<number | null>(null);
@@ -197,6 +198,33 @@ export default function LeadScraper() {
     setSearching(false);
     setGmapsProgress(null);
     setGmapsSessionId(null);
+  };
+
+  // Ask the companion extension to scroll Google Maps and load fresh leads.
+  const fetchMoreLeads = async () => {
+    if (!gmapsSessionId || fetchMoreBusy) return;
+    setFetchMoreBusy(true);
+    try {
+      const res = await apiFetch("/api/gmaps/command/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: gmapsSessionId, type: "fetch_more" }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        if (res.status === 429) {
+          toast.error("Thoda wait karein, phir dobara try karein.");
+        } else {
+          toast.error(err.error || "Extension ko command nahi bhej paaye.");
+        }
+        return;
+      }
+      toast.success("Extension ko nayi leads dhoondhne ka ishara de diya gaya.");
+    } catch (err: any) {
+      toast.error(err.message || "Command bhejne me error aaya.");
+    } finally {
+      setFetchMoreBusy(false);
+    }
   };
 
   const handleGmapsSearch = async (effectiveQuery: string) => {
@@ -653,13 +681,24 @@ export default function LeadScraper() {
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => stopGmapsScrape()}
-              className="px-3 py-1.5 bg-red-600/80 hover:bg-red-600 text-white text-xs font-medium rounded-lg transition-all"
-            >
-              Stop & Keep Leads
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={fetchMoreLeads}
+                disabled={fetchMoreBusy}
+                title="Extension se Google Maps me scroll karke nayi leads mangayein"
+                className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black text-xs font-bold rounded-lg transition-all"
+              >
+                {fetchMoreBusy ? "Asking…" : "Find More Leads"}
+              </button>
+              <button
+                type="button"
+                onClick={() => stopGmapsScrape()}
+                className="px-3 py-1.5 bg-red-600/80 hover:bg-red-600 text-white text-xs font-medium rounded-lg transition-all"
+              >
+                Stop & Keep Leads
+              </button>
+            </div>
           </div>
         )}
 

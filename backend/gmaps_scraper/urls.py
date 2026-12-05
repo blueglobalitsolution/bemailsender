@@ -6,6 +6,8 @@ from .views import (
     GmapsEnrichView,
     GmapsStopSessionView,
     GmapsMyLeadsView,
+    GmapsCommandPostView,
+    GmapsCommandPollView,
 )
 
 urlpatterns = [
@@ -15,4 +17,6 @@ urlpatterns = [
     path("enrich/", GmapsEnrichView.as_view(), name="gmaps-enrich"),
     path("stop/<str:session_id>/", GmapsStopSessionView.as_view(), name="gmaps-stop-session"),
     path("v1/sortleads/", GmapsMyLeadsView.as_view(), name="gmaps-my-leads"),
+    path("command/", GmapsCommandPostView.as_view(), name="gmaps-command-post"),
+    path("command/<str:session_id>/", GmapsCommandPollView.as_view(), name="gmaps-command-poll"),
 ]

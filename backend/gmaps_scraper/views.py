@@ -4,6 +4,7 @@ Django REST Framework API views for Google Maps Scraper and Enrichment Engine.
 
 import gzip
 import json
+from typing import Any, Dict
 from django.core.signing import Signer, BadSignature
 from rest_framework import status
 from rest_framework.response import Response
@@ -267,6 +268,82 @@ class GmapsEnrichView(APIView):
 
         enriched = run_enrichment_sync(leads, concurrency=10)
         return Response({"success": True, "leads": enriched}, status=status.HTTP_200_OK)
+
+
+# Fetch-more commands are stored on the GmapsSession row so all gunicorn
+# workers share the same state (an in-memory dict was worker-local and broke).
+import time as _time
+from .models import GmapsSession
+_COMMAND_GAP_SECONDS = 8
+
+
+class GmapsCommandPostView(APIView):
+    permission_classes = [IsAuthenticated, FeaturePermission]
+    required_feature = "scrape"
+    """
+    POST /api/gmaps/command/
+    Frontend asks the companion extension to load more leads for a session.
+    Payload: { "sessionId": "...", "type": "fetch_more" }
+    """
+
+    def post(self, request):
+        session_id = request.data.get("sessionId")
+        session = get_session(session_id) if session_id else None
+        if not session:
+            return Response(
+                {"error": "An active scrape session is required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if getattr(session, "user_id", None) not in (None, request.user.pk):
+            return Response(
+                {"error": "You do not own this scrape session."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        now = _time.time()
+        row = GmapsSession.objects.filter(session_id=session_id).first()
+        if row and row.command_at and now - row.command_at < _COMMAND_GAP_SECONDS:
+            return Response(
+                {"error": "Please wait a few seconds before requesting more leads."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+
+        token = generate_collect_token(session_id, request.user.pk)
+        GmapsSession.objects.filter(session_id=session_id).update(
+            command_at=now, command_token=token
+        )
+        return Response({"success": True, "command": "fetch_more"}, status=status.HTTP_200_OK)
+
+
+class GmapsCommandPollView(APIView):
+    permission_classes = [AllowAny]
+    """
+    GET /api/gmaps/command/<session_id>/?token=<collectToken>
+    The companion extension polls this. Returns a pending command once,
+    then clears it so a single command triggers a single scroll.
+    """
+
+    def get(self, request, session_id):
+        token = request.query_params.get("token", "")
+        row = GmapsSession.objects.filter(session_id=session_id).first()
+        if not row or not row.command_at:
+            return Response({"command": None}, status=status.HTTP_200_OK)
+
+        try:
+            token_sid, token_uid = verify_collect_token(token)
+        except Exception:
+            token_sid, token_uid = None, None
+        if token_sid != session_id:
+            return Response({"error": "Invalid token."}, status=status.HTTP_403_FORBIDDEN)
+
+        issued_at = row.command_at
+        # Consume the command (shared across workers) and expire if older than 60s.
+        GmapsSession.objects.filter(session_id=session_id).update(
+            command_at=None, command_token=""
+        )
+        if _time.time() - issued_at > 60:
+            return Response({"command": None}, status=status.HTTP_200_OK)
+        return Response({"command": "fetch_more", "issuedAt": issued_at}, status=status.HTTP_200_OK)
 
 
 class GmapsStopSessionView(APIView):

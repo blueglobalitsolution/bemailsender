@@ -52,6 +52,40 @@
     sendPayload(currentSid, currentToken, currentBase, batch, true);
   }
 
+  // Webapp -> extension command channel. Poll the backend; when the webapp asks
+  // for more leads, scroll Google Maps to trigger fresh RPC results.
+  function scrollMapsForMore() {
+    try {
+      var scrollers = [
+        document.querySelector('[role="feed"]'),
+        document.querySelector('.section-scrollbox'),
+        document.querySelector('#search') && document.querySelector('#search').parentElement,
+        document.scrollingElement || document.documentElement
+      ].filter(Boolean);
+      var target = scrollers.find(function (el) { return el.scrollHeight > el.clientHeight + 50; });
+      if (target) {
+        target.scrollTop = target.scrollHeight;
+        window.scrollBy(0, 1200);
+      } else {
+        window.scrollBy(0, 1600);
+      }
+      console.log('[MapsScraper] Scrolled Maps for more leads.');
+    } catch (e) {}
+  }
+
+  function pollCommand() {
+    if (!currentBase || !currentSid || !currentToken) return;
+    origFetch(currentBase + '/api/gmaps/command/' + encodeURIComponent(currentSid) + '/?token=' + encodeURIComponent(currentToken), {
+      method: 'GET',
+      headers: { 'Accept': 'application/json' }
+    }).then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (data) {
+        if (data && data.command === 'fetch_more') scrollMapsForMore();
+      })
+      .catch(function () {});
+  }
+  setInterval(pollCommand, 5000);
+
   function handleData(url, data) {
     if (!data) return;
     try {
