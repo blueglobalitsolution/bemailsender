@@ -232,6 +232,11 @@ export default function LeadScraper() {
   };
 
   const handleGmapsSearch = async (effectiveQuery: string) => {
+    // Prevent repeated clicks: a scrape is already in progress.
+    if (searching || gmapsSessionId) {
+      toast.error("Scraping pehle se chal raha hai. Naya search tab karein jab pehla khatam ho.");
+      return;
+    }
     setSearching(true);
     setSearchedOnce(true);
     setQualificationDone(false);

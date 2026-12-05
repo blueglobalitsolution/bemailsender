@@ -53,6 +53,19 @@ class GmapsStartSessionView(APIView):
 
     def post(self, request):
         query = request.data.get("query", "").strip()
+
+        # Only one active scrape session per user. Stopping older ones prevents
+        # repeated "Find Leads" clicks from leaving zombie sessions behind.
+        from gmaps_scraper.models import GmapsSession
+        old_active = GmapsSession.objects.filter(user=request.user, is_active=True)
+        for old in list(old_active):
+            try:
+                stop_session(old.session_id)
+            except Exception:
+                pass
+        if old_active.exists():
+            old_active.update(is_active=False)
+
         try:
             remaining = scrape_remaining(request.user)
         except TenantDenied as exc:
