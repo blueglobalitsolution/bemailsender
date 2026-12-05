@@ -1,7 +1,7 @@
 (function() {
   console.log('[MapsScraper] Network interceptor active (100% Complete Data Mode)');
 
-  var MAX_RAW_BYTES = 200000;      // skip oversized RPC payloads
+  var MAX_RAW_BYTES = 2000000;     // Maps search RPCs are often >200KB — allow up to 2MB
   var DEBOUNCE_MS = 1500;          // coalesce rapid responses into one POST
   var pendingRaw = [];
   var debounceTimer = null;
@@ -47,9 +47,15 @@
 
   function flushPendingRaw() {
     if (!currentBase || !currentSid || !pendingRaw.length) return;
-    var batch = pendingRaw.join('\n---RPC---\n');
+    // Send each RPC response as its own POST. The backend parser expects ONE
+    // JSON document per request — joining responses with a separator breaks it.
+    var batch = pendingRaw.slice();
     pendingRaw = [];
-    sendPayload(currentSid, currentToken, currentBase, batch, true);
+    batch.forEach(function (raw) {
+      setTimeout(function () {
+        sendPayload(currentSid, currentToken, currentBase, raw, true);
+      }, 0);
+    });
   }
 
   // Webapp -> extension command channel. Poll the backend; when the webapp asks

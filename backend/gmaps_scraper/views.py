@@ -142,6 +142,14 @@ class GmapsCollectView(APIView):
 
         raw_payload = request.data.get("data") or request.data.get("raw")
 
+        # Temporary debug: log a short preview of incoming payload shape.
+        import logging
+        _dbg = logging.getLogger("gmaps.collect")
+        _dbg.warning("RAW PREVIEW session=%s type=%s len=%s preview=%r",
+                     session_id, type(raw_payload).__name__,
+                     len(raw_payload) if hasattr(raw_payload, "__len__") else -1,
+                     str(raw_payload)[:300])
+
         # 1. Parse payload if raw. Collect never fetches websites.
         parsed_leads = []
         if isinstance(raw_payload, list) and raw_payload and isinstance(raw_payload[0], dict) and "name" in raw_payload[0]:
