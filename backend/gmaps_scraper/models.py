@@ -27,6 +27,10 @@ class GmapsSession(models.Model):
     command_at = models.FloatField(null=True, blank=True)
     command_token = models.CharField(max_length=255, blank=True, default="")
     command_count = models.PositiveIntegerField(default=0)
+    # Auto-save to Leads (campaigns.SavedCsv). Kept as an id so repeated
+    # saves/updates always target the same list instead of duplicating it.
+    saved_list_id = models.PositiveIntegerField(null=True, blank=True)
+    saved_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

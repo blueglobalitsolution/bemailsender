@@ -9,6 +9,7 @@ from .views import (
     GmapsCommandPostView,
     GmapsCommandPollView,
     GmapsSaveSessionLeadsView,
+    GmapsSyncSessionView,
 )
 
 urlpatterns = [
@@ -21,4 +22,5 @@ urlpatterns = [
     path("command/", GmapsCommandPostView.as_view(), name="gmaps-command-post"),
     path("command/<str:session_id>/", GmapsCommandPollView.as_view(), name="gmaps-command-poll"),
     path("save-session/", GmapsSaveSessionLeadsView.as_view(), name="gmaps-save-session"),
+    path("sync-session/", GmapsSyncSessionView.as_view(), name="gmaps-sync-session"),
 ]

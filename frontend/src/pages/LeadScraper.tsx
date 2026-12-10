@@ -26,12 +26,14 @@ import {
   Copy,
   Check,
 } from "lucide-react";
-import { apiFetch } from "../lib/api";
+import { apiFetch, getApiUrl } from "../lib/api";
 import { useSession } from "../context/SessionContext";
 import { useToast } from "../components/Toast";
 
 interface ScrapedLead {
   name: string;
+  placeId?: string;
+  cid?: string;
   website: string;
   domain: string;
   email: string;
@@ -100,6 +102,16 @@ export default function LeadScraper() {
   const pollIntervalRef = React.useRef<any>(null);
   const noDataWarnTimerRef = React.useRef<number | null>(null);
 
+  // Refs mirror state so the pagehide handler can always save the latest data.
+  const gmapsSessionIdRef = useRef<string | null>(null);
+  const leadsRef = useRef<ScrapedLead[]>([]);
+  useEffect(() => {
+    gmapsSessionIdRef.current = gmapsSessionId;
+  }, [gmapsSessionId]);
+  useEffect(() => {
+    leadsRef.current = leads;
+  }, [leads]);
+
   // Results & Qualification (Step 2: AI Qualification)
   const [leads, setLeads] = useState<ScrapedLead[]>([]);
   const [selectedLeads, setSelectedLeads] = useState<Set<number>>(new Set());
@@ -143,6 +155,33 @@ export default function LeadScraper() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Safety net: if the user closes/refreshes the tab mid-scrape, push the latest
+  // leads to the backend so the auto-save still happens (keepalive survives unload).
+  useEffect(() => {
+    const flushOnExit = () => {
+      const sid = gmapsSessionIdRef.current;
+      const snapshot = leadsRef.current;
+      if (!sid || snapshot.length === 0) return;
+      const token = localStorage.getItem("access_token");
+      try {
+        fetch(getApiUrl("/api/gmaps/save-session/"), {
+          method: "POST",
+          keepalive: true,
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ sessionId: sid, leads: snapshot }),
+        });
+      } catch {
+        // Best-effort only.
+      }
+    };
+    window.addEventListener("pagehide", flushOnExit);
+    return () => window.removeEventListener("pagehide", flushOnExit);
+  }, []);
+
   const getEffectiveQuery = () => {
     if (isCustomCategory) {
       return query.trim();
@@ -154,6 +193,8 @@ export default function LeadScraper() {
   // Shared mapper: backend lead -> UI lead (used by live stream and saved-leads fallback)
   const mapLead = (l: any): ScrapedLead => ({
     name: l.name,
+    placeId: l.placeId || "",
+    cid: l.cid || "",
     website: l.website,
     domain: l.domain,
     email: l.email || "",
@@ -352,7 +393,7 @@ export default function LeadScraper() {
               noDataWarnTimerRef.current = null;
             }
             toast.success(`Google Maps scraping complete! Found ${streamData.count} leads.`);
-            if (mappedLeads.length > 0) autoSaveSession(sid); // save directly to Leads
+            if (mappedLeads.length > 0) autoSaveSession(sid, mappedLeads); // save directly to Leads
             stopGmapsScrape(sid);
           }
         } catch (err) {
@@ -450,9 +491,12 @@ export default function LeadScraper() {
       const data = await res.json();
       const enrichedLead: ScrapedLead = data.lead;
 
-      setLeads((prev) =>
-        prev.map((l, idx) => (idx === originalIndex ? { ...enrichedLead, enriching: false } : l))
+      const nextLeads = leads.map((l, idx) =>
+        idx === originalIndex ? { ...enrichedLead, enriching: false } : l
       );
+      setLeads(nextLeads);
+      // Persist freshly found emails/contacts to the session and to the Leads list.
+      syncSessionLeads(nextLeads);
 
       if (selectedLeadForDetail && leads[originalIndex]?.domain === selectedLeadForDetail.domain) {
         setSelectedLeadForDetail({ ...enrichedLead, enriching: false });
@@ -494,15 +538,15 @@ export default function LeadScraper() {
       const data = await res.json();
       const enrichedList: ScrapedLead[] = data.leads || [];
 
-      setLeads((prev) => {
-        const next = [...prev];
-        indicesToEnrich.forEach((origIdx, i) => {
-          if (enrichedList[i]) {
-            next[origIdx] = enrichedList[i];
-          }
-        });
-        return next;
+      const nextLeads = [...leads];
+      indicesToEnrich.forEach((origIdx, i) => {
+        if (enrichedList[i]) {
+          nextLeads[origIdx] = enrichedList[i];
+        }
       });
+      setLeads(nextLeads);
+      // Persist freshly found emails/contacts to the session and to the Leads list.
+      syncSessionLeads(nextLeads);
 
       toast.success(`Successfully enriched ${enrichedList.length} leads with tech stacks & decision makers!`);
     } catch (err: any) {
@@ -546,15 +590,16 @@ export default function LeadScraper() {
 
   // Auto-save the whole session into the user's Leads list (no modal, no selection).
   const savedSessionsRef = useRef<Set<string>>(new Set());
-  const autoSaveSession = async (sid: string) => {
+  const autoSaveSession = async (sid: string, snapshot?: ScrapedLead[]) => {
     if (!sid || savedSessionsRef.current.has(sid)) return;
+    const payloadLeads = snapshot && snapshot.length > 0 ? snapshot : leadsRef.current;
     savedSessionsRef.current.add(sid);
     setSavingCsv(true);
     try {
       const res = await apiFetch("/api/gmaps/save-session/", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId: sid }),
+        body: JSON.stringify({ sessionId: sid, leads: payloadLeads }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
@@ -567,6 +612,22 @@ export default function LeadScraper() {
       toast.error(err.message || "Error saving leads");
     } finally {
       setSavingCsv(false);
+    }
+  };
+
+  // After any enrichment, push the browser's latest leads to the backend. If the
+  // session was already saved, the existing Leads list is refreshed in place.
+  const syncSessionLeads = async (snapshot: ScrapedLead[]) => {
+    const sid = gmapsSessionIdRef.current || gmapsSessionId;
+    if (!sid || snapshot.length === 0) return;
+    try {
+      await apiFetch("/api/gmaps/sync-session/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: sid, leads: snapshot }),
+      });
+    } catch {
+      // Silent — the next auto-save/stop will persist it anyway.
     }
   };
 

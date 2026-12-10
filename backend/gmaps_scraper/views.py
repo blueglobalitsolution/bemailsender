@@ -2,11 +2,7 @@
 Django REST Framework API views for Google Maps Scraper and Enrichment Engine.
 """
 
-import csv
 import gzip
-import io
-import json
-import datetime
 from typing import Any, Dict
 from django.core.signing import Signer, BadSignature
 from rest_framework import status
@@ -18,6 +14,7 @@ from accounts.tenant import FeaturePermission, TenantDenied, consume_scrape, scr
 
 from .enricher import run_enrichment_sync
 from .parser import parse_gmaps_response
+from .save_service import merge_leads_into_session, save_session_to_leads
 from .session_manager import (
     create_session,
     get_session,
@@ -62,6 +59,12 @@ class GmapsStartSessionView(APIView):
         from gmaps_scraper.models import GmapsSession
         old_active = GmapsSession.objects.filter(user=request.user, is_active=True)
         for old in list(old_active):
+            # Save the previous session to Leads before stopping it, otherwise
+            # leads collected while the page was being switched are lost.
+            try:
+                save_session_to_leads(old.session_id, request.user)
+            except Exception:
+                pass
             try:
                 stop_session(old.session_id)
             except Exception:
@@ -169,9 +172,6 @@ class GmapsCollectView(APIView):
         if added_count > 0:
             def bg_enrich_task(sess):
                 try:
-                    from django.db import OperationalError
-                    import time
-
                     # Re-enrich leads that are marked enriched but still have no email —
                     # older runs marked is_enriched=True even when extraction failed.
                     leads_to_enrich = [
@@ -180,20 +180,20 @@ class GmapsCollectView(APIView):
                     ]
                     if leads_to_enrich:
                         enriched_results = run_enrichment_sync(leads_to_enrich, concurrency=3)
-                        for enl in enriched_results:
-                            key = enl.get("placeId") or (enl.get("name") or "").lower()
-                            if key in sess.leads_map:
-                                sess.leads_map[key].update(enl)
-                        # SQLite can briefly lock while other workers write. Retry the
-                        # final persist instead of silently dropping enriched data.
-                        if getattr(sess, "_persist", None):
-                            for attempt in range(5):
-                                try:
-                                    sess._persist(sess)
-                                    break
-                                except OperationalError:
-                                    if attempt < 4:
-                                        time.sleep(0.5 * (attempt + 1))
+                        if enriched_results:
+                            # Merge into a *fresh* DB row instead of persisting this
+                            # thread's stale snapshot — otherwise concurrent collects
+                            # can wipe emails that another thread just found.
+                            merge_leads_into_session(sess.session_id, enriched_results)
+
+                    # If the session is complete (or was already saved), refresh the
+                    # Leads list now that enrichment has run so it contains emails.
+                    row = GmapsSession.objects.filter(session_id=sess.session_id).first()
+                    if row is not None and (row.saved_list_id or not row.is_active):
+                        from django.contrib.auth import get_user_model
+                        user = get_user_model().objects.filter(pk=sess.user_id).first()
+                        if user is not None:
+                            save_session_to_leads(sess.session_id, user)
                 except Exception:
                     pass
 
@@ -373,18 +373,28 @@ class GmapsStopSessionView(APIView):
     """
 
     def post(self, request, session_id):
-        session = stop_session(session_id)
+        session = get_session(session_id)
         if not session:
             return Response(
                 {"success": False, "error": f"Session '{session_id}' not found."},
                 status=status.HTTP_404_NOT_FOUND,
             )
+        if getattr(session, "user_id", None) not in (None, request.user.pk):
+            return Response(
+                {"error": "You do not own this scrape session."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        session = stop_session(session_id)
+        saved, _ = save_session_to_leads(session_id, request.user)
 
         return Response(
             {
                 "success": True,
                 "message": f"Session '{session_id}' stopped.",
                 "totalCollected": len(session.leads_map),
+                "savedListId": getattr(saved, "id", None),
+                "savedListName": getattr(saved, "name", None),
             },
             status=status.HTTP_200_OK,
         )
@@ -407,50 +417,65 @@ class GmapsSaveSessionLeadsView(APIView):
         if getattr(session, "user_id", None) not in (None, request.user.pk):
             return Response({"error": "You do not own this scrape session."}, status=status.HTTP_403_FORBIDDEN)
 
-        leads = list(session.leads_map.values())
-        if not leads:
+        # The browser has the freshest leads (including emails found by the UI
+        # "Enrich" action). Merge them into the session before saving, otherwise
+        # the CSV would be written from a stale server-side copy.
+        incoming = request.data.get("leads")
+        if isinstance(incoming, list) and incoming:
+            merge_leads_into_session(session_id, incoming)
+            session = get_session(session_id) or session
+
+        saved, created = save_session_to_leads(session_id, request.user)
+        if saved is None:
             return Response({"error": "No leads to save."}, status=status.HTTP_400_BAD_REQUEST)
 
-        from campaigns.models import SavedCsv
-
-        columns = [
-            "business_name", "email", "phone", "website",
-            "full_address", "linkedin_url", "decision_maker_name"
-        ]
-        output = io.StringIO()
-        writer = csv.writer(output)
-        writer.writerow(columns)
-        for lead in leads:
-            full_addr = lead.get("fullAddress", "") or lead.get("about_text", "") or lead.get("description", "")
-            phone = lead.get("phone", "")
-            if not phone and "Phone: " in full_addr:
-                try:
-                    phone = full_addr.split("Phone: ")[1].split("|")[0].strip()
-                except Exception:
-                    pass
-            if " | Phone:" in full_addr:
-                full_addr = full_addr.split(" | Phone:")[0].strip()
-            writer.writerow([
-                lead.get("name", ""), lead.get("email", ""), phone,
-                lead.get("website", ""), str(full_addr).replace("\n", " "),
-                lead.get("linkedin_url", "") or lead.get("linkedin", ""),
-                lead.get("decision_maker_name", ""),
-            ])
-
-        name = f"{session.query[:60] or 'Google Maps Leads'} - {datetime.datetime.now().strftime('%b %d, %Y %H:%M')}"
-        base_name, counter = name, 1
-        while SavedCsv.objects.filter(user=request.user, name=name).exists():
-            name = f"{base_name} ({counter})"
-            counter += 1
-
-        SavedCsv.objects.create(
-            user=request.user,
-            name=name,
-            csv_content=output.getvalue(),
-            columns=columns,
-            row_count=len(leads),
-        )
         return Response(
-            {"success": True, "message": f"Saved {len(leads)} leads to Leads.", "name": name, "count": len(leads)},
-            status=status.HTTP_201_CREATED,
+            {
+                "success": True,
+                "message": f"{'Saved' if created else 'Updated'} {saved.row_count} leads in Leads.",
+                "name": saved.name,
+                "savedListId": saved.id,
+                "count": saved.row_count,
+                "created": created,
+            },
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+
+class GmapsSyncSessionView(APIView):
+    permission_classes = [IsAuthenticated, FeaturePermission]
+    required_feature = "scrape"
+    """
+    POST /api/gmaps/sync-session/
+    Pushes the browser's latest leads (e.g. after enrichment) into the session.
+    If the session was already saved to Leads, that list is refreshed too.
+    Payload: { "sessionId": "...", "leads": [...] }
+    """
+
+    def post(self, request):
+        session_id = request.data.get("sessionId")
+        session = get_session(session_id) if session_id else None
+        if not session:
+            return Response({"error": "Session not found."}, status=status.HTTP_404_NOT_FOUND)
+        if getattr(session, "user_id", None) not in (None, request.user.pk):
+            return Response({"error": "You do not own this scrape session."}, status=status.HTTP_403_FORBIDDEN)
+
+        incoming = request.data.get("leads")
+        if not isinstance(incoming, list) or not incoming:
+            return Response({"success": True, "count": 0, "saved": False}, status=status.HTTP_200_OK)
+
+        row = merge_leads_into_session(session_id, incoming)
+        saved = None
+        created = False
+        if row is not None and row.saved_list_id:
+            saved, created = save_session_to_leads(session_id, request.user)
+
+        return Response(
+            {
+                "success": True,
+                "count": len(row.leads) if row is not None else len(incoming),
+                "saved": saved is not None,
+                "savedListId": getattr(saved, "id", None),
+            },
+            status=status.HTTP_200_OK,
         )
