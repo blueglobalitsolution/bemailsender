@@ -13,6 +13,7 @@ Key properties:
 import csv
 import datetime
 import io
+import time
 
 LEAD_COLUMNS = [
     "business_name",
@@ -211,9 +212,50 @@ def save_session_to_leads(session_id, user, leads=None, name=None):
 
     content = build_csv(merged)
 
+    from django.db import IntegrityError
+    from django.utils import timezone as dj_timezone
+
     existing = None
-    if row.saved_list_id:
+    if row.saved_list_id and row.saved_list_id > 0:
         existing = SavedCsv.objects.filter(pk=row.saved_list_id, user=user).first()
+
+    if existing is None:
+        # Atomically claim the "saving" slot (0 = in progress) so two requests
+        # finishing at the same time (e.g. auto-save + stop) cannot create
+        # duplicate Leads lists.
+        claimed = GmapsSession.objects.filter(
+            pk=row.pk, saved_list_id__isnull=True
+        ).update(saved_list_id=0, saved_at=dj_timezone.now())
+
+        if not claimed:
+            row.refresh_from_db()
+            if row.saved_list_id == 0:
+                stale = (
+                    row.saved_at is None
+                    or (dj_timezone.now() - row.saved_at).total_seconds() > 60
+                )
+                if stale:
+                    GmapsSession.objects.filter(pk=row.pk, saved_list_id=0).update(
+                        saved_at=dj_timezone.now()
+                    )
+                else:
+                    # Another request is creating the list — wait for it.
+                    for _ in range(25):
+                        time.sleep(0.2)
+                        row.refresh_from_db()
+                        if row.saved_list_id and row.saved_list_id > 0:
+                            existing = SavedCsv.objects.filter(
+                                pk=row.saved_list_id, user=user
+                            ).first()
+                            break
+                        if row.saved_list_id is None:
+                            break
+
+            row.refresh_from_db()
+            if existing is None and row.saved_list_id and row.saved_list_id > 0:
+                existing = SavedCsv.objects.filter(
+                    pk=row.saved_list_id, user=user
+                ).first()
 
     if existing is not None:
         existing.csv_content = content
@@ -228,19 +270,24 @@ def save_session_to_leads(session_id, user, leads=None, name=None):
     )
     final_name = base_name
     counter = 1
-    while SavedCsv.objects.filter(user=user, name=final_name).exists():
-        final_name = f"{base_name} ({counter})"
-        counter += 1
+    saved = None
+    for _ in range(25):
+        try:
+            saved = SavedCsv.objects.create(
+                user=user,
+                name=final_name,
+                csv_content=content,
+                columns=LEAD_COLUMNS,
+                row_count=len(merged),
+            )
+            break
+        except IntegrityError:
+            # Another worker grabbed this name first; pick the next one.
+            final_name = f"{base_name} ({counter})"
+            counter += 1
 
-    saved = SavedCsv.objects.create(
-        user=user,
-        name=final_name,
-        csv_content=content,
-        columns=LEAD_COLUMNS,
-        row_count=len(merged),
-    )
-
-    from django.utils import timezone as dj_timezone
+    if saved is None:
+        raise RuntimeError("Could not create Leads list (name collision).")
 
     row.saved_list_id = saved.pk
     row.saved_at = dj_timezone.now()

@@ -393,7 +393,8 @@ export default function LeadScraper() {
               noDataWarnTimerRef.current = null;
             }
             toast.success(`Google Maps scraping complete! Found ${streamData.count} leads.`);
-            if (mappedLeads.length > 0) autoSaveSession(sid, mappedLeads); // save directly to Leads
+            // Save first, then stop, so the two requests don't race each other.
+            if (mappedLeads.length > 0) await autoSaveSession(sid, mappedLeads);
             stopGmapsScrape(sid);
           }
         } catch (err) {
