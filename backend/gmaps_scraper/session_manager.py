@@ -168,7 +168,7 @@ class SessionManager:
             row = Model.objects.filter(session_id=session_id).first()
             if row is None:
                 return None
-            if time.time() - row.created_at.timestamp() > 10800:
+            if time.time() - row.created_at.timestamp() > 604800:
                 row.delete()
                 return None
             return _from_row(row)
@@ -195,15 +195,15 @@ class SessionManager:
 
     @classmethod
     def _cleanup_old_sessions(cls):
-        """Removes sessions older than 3 hours."""
+        """Removes sessions older than 7 days (keeps leads available for late saves)."""
         Model = _db_model()
         if Model is not None:
             from datetime import timedelta
             from django.utils import timezone as dj_timezone
-            Model.objects.filter(created_at__lt=dj_timezone.now() - timedelta(hours=3)).delete()
+            Model.objects.filter(created_at__lt=dj_timezone.now() - timedelta(days=7)).delete()
             return
         now = time.time()
-        expired = [sid for sid, s in cls._sessions.items() if now - s.created_at > 10800]
+        expired = [sid for sid, s in cls._sessions.items() if now - s.created_at > 604800]
         for sid in expired:
             del cls._sessions[sid]
 

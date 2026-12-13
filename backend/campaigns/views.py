@@ -3998,6 +3998,43 @@ def save_scraped_leads_to_csv(request):
     }, status=status.HTTP_201_CREATED)
 
 
+def _persist_enrichment_to_latest_gmaps_session(user, leads):
+    """
+    Mirror UI enrichment results (emails/LinkedIn/decision makers) into the
+    user's latest Google Maps scrape session and refresh its Leads list.
+
+    This keeps emails saved even when the browser tab is running an older
+    frontend bundle that does not call /api/gmaps/sync-session/.
+    """
+    try:
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from gmaps_scraper.models import GmapsSession
+        from gmaps_scraper.save_service import (
+            merge_leads_into_session,
+            save_session_to_leads,
+        )
+
+        row = (
+            GmapsSession.objects.filter(
+                user=user,
+                created_at__gte=timezone.now() - timedelta(days=7),
+            )
+            .order_by("-created_at")
+            .first()
+        )
+        if row is None:
+            return
+        merge_leads_into_session(row.session_id, leads)
+        if row.saved_list_id or not row.is_active:
+            save_session_to_leads(row.session_id, user)
+    except Exception:
+        # Never let the enrichment response fail because persistence failed.
+        pass
+
+
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 @guard("ai")
@@ -4021,6 +4058,7 @@ def enrich_scraped_leads(request):
     if single_lead and isinstance(single_lead, dict):
         try:
             enriched = asyncio.run(enrich_single_lead(single_lead))
+            _persist_enrichment_to_latest_gmaps_session(request.user, [enriched])
             return Response({"success": True, "lead": enriched}, status=status.HTTP_200_OK)
         except Exception as e:
             return Response({"error": f"Enrichment failed: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
@@ -4030,6 +4068,7 @@ def enrich_scraped_leads(request):
             return Response({"error": "Cannot enrich more than 50 leads at once."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             enriched_list = asyncio.run(enrich_batch_leads(multiple_leads, max_concurrent=5))
+            _persist_enrichment_to_latest_gmaps_session(request.user, enriched_list)
             return Response({
                 "success": True,
                 "total": len(enriched_list),

@@ -25,6 +25,28 @@ from .session_manager import (
 COLLECT_SIGNER = Signer(salt="gmaps_collect_token_salt")
 
 
+def _ensure_session_row(session_id, user, leads=None):
+    """
+    Recreate a session row when the original was cleaned up but the browser is
+    still holding leads/emails. This lets a late save succeed instead of 404.
+    """
+    from .models import GmapsSession
+
+    if not session_id:
+        return None
+    row = GmapsSession.objects.filter(session_id=session_id).first()
+    if row is not None:
+        return row
+    return GmapsSession.objects.create(
+        session_id=session_id,
+        user=user,
+        query="",
+        target_count=max(1, len(leads or [])),
+        leads=[],
+        is_active=False,
+    )
+
+
 def generate_collect_token(session_id: str, user_id: int) -> str:
     """Generates a cryptographic signed token tying the session to the user."""
     return COLLECT_SIGNER.sign(f"{session_id}:{user_id}")
@@ -411,16 +433,23 @@ class GmapsSaveSessionLeadsView(APIView):
 
     def post(self, request):
         session_id = request.data.get("sessionId")
+        incoming = request.data.get("leads")
         session = get_session(session_id) if session_id else None
         if not session:
-            return Response({"error": "Session not found."}, status=status.HTTP_404_NOT_FOUND)
+            # Session may have been cleaned up. If the browser still has leads,
+            # recreate the row from them so emails are not lost.
+            if not session_id or not isinstance(incoming, list) or not incoming:
+                return Response({"error": "Session not found."}, status=status.HTTP_404_NOT_FOUND)
+            _ensure_session_row(session_id, request.user, incoming)
+            session = get_session(session_id)
+            if not session:
+                return Response({"error": "Session not found."}, status=status.HTTP_404_NOT_FOUND)
         if getattr(session, "user_id", None) not in (None, request.user.pk):
             return Response({"error": "You do not own this scrape session."}, status=status.HTTP_403_FORBIDDEN)
 
         # The browser has the freshest leads (including emails found by the UI
         # "Enrich" action). Merge them into the session before saving, otherwise
         # the CSV would be written from a stale server-side copy.
-        incoming = request.data.get("leads")
         if isinstance(incoming, list) and incoming:
             merge_leads_into_session(session_id, incoming)
             session = get_session(session_id) or session
@@ -454,20 +483,29 @@ class GmapsSyncSessionView(APIView):
 
     def post(self, request):
         session_id = request.data.get("sessionId")
+        incoming = request.data.get("leads")
         session = get_session(session_id) if session_id else None
         if not session:
-            return Response({"error": "Session not found."}, status=status.HTTP_404_NOT_FOUND)
+            # Recreate an expired session so freshly enriched emails still land
+            # in the Leads list instead of being dropped with a 404.
+            if not session_id or not isinstance(incoming, list) or not incoming:
+                return Response({"error": "Session not found."}, status=status.HTTP_404_NOT_FOUND)
+            _ensure_session_row(session_id, request.user, incoming)
+            session = get_session(session_id)
+            if not session:
+                return Response({"error": "Session not found."}, status=status.HTTP_404_NOT_FOUND)
         if getattr(session, "user_id", None) not in (None, request.user.pk):
             return Response({"error": "You do not own this scrape session."}, status=status.HTTP_403_FORBIDDEN)
 
-        incoming = request.data.get("leads")
         if not isinstance(incoming, list) or not incoming:
             return Response({"success": True, "count": 0, "saved": False}, status=status.HTTP_200_OK)
 
         row = merge_leads_into_session(session_id, incoming)
         saved = None
         created = False
-        if row is not None and row.saved_list_id:
+        if row is not None and (row.saved_list_id or not row.is_active):
+            # If this session was already saved (or is complete), refresh the list
+            # now so newly found emails appear there immediately.
             saved, created = save_session_to_leads(session_id, request.user)
 
         return Response(
