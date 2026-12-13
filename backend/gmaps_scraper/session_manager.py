@@ -13,7 +13,7 @@ class ScrapingSession:
         self,
         session_id: str,
         query: str = "",
-        target_count: int = 50,
+        target_count: int = 100,
         user_id: Optional[int] = None,
         org_id: Optional[int] = None,
     ):
@@ -29,7 +29,7 @@ class ScrapingSession:
         self.seen_names: set = set()
 
     def add_leads(self, new_leads: List[Dict[str, Any]]) -> int:
-        """Adds new leads to the session, skipping duplicates, capped at target_count (max 50)."""
+        """Adds new leads to the session, skipping duplicates, capped at target_count (max 100)."""
         added = 0
         for lead in new_leads:
             if len(self.leads_map) >= self.target_count:
@@ -129,7 +129,7 @@ class SessionManager:
     def create_session(
         cls,
         query: str = "",
-        target_count: int = 50,
+        target_count: int = 100,
         user=None,
         org=None,
     ) -> ScrapingSession:

@@ -70,7 +70,7 @@ class GmapsStartSessionView(APIView):
     """
     POST /api/gmaps/start/
     Starts a new live scraping session scoped to the logged-in user.
-    Payload: { "query": "Dentists in Mumbai", "targetCount": 50 }
+    Payload: { "query": "Dentists in Mumbai", "targetCount": 100 }
     """
 
     def post(self, request):
@@ -104,10 +104,10 @@ class GmapsStartSessionView(APIView):
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
         try:
-            requested = int(request.data.get("targetCount") or 50)
+            requested = int(request.data.get("targetCount") or 100)
         except (TypeError, ValueError):
             requested = 50
-        target_count = max(1, min(50, remaining, requested))
+        target_count = max(1, min(100, remaining, requested))
         session = create_session(
             query=query,
             target_count=target_count,

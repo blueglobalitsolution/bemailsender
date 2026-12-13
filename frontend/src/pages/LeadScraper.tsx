@@ -279,7 +279,7 @@ export default function LeadScraper() {
     setQualificationDone(false);
     setActiveTab("all");
     setSelectedLeads(new Set());
-    setGmapsProgress({ count: 0, target: 50 });
+    setGmapsProgress({ count: 0, target: 100 });
 
     try {
       const startRes = await apiFetch("/api/gmaps/start/", {
@@ -287,7 +287,7 @@ export default function LeadScraper() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           query: `${effectiveQuery} ${location}`.trim(),
-          targetCount: 50,
+          targetCount: 100,
         }),
       });
 

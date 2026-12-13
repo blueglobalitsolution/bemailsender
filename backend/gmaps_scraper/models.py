@@ -19,7 +19,7 @@ class GmapsSession(models.Model):
         related_name="gmaps_sessions",
     )
     query = models.CharField(max_length=500, blank=True, default="")
-    target_count = models.PositiveIntegerField(default=50)
+    target_count = models.PositiveIntegerField(default=100)
     is_active = models.BooleanField(default=True)
     leads = models.JSONField(default=list, blank=True)
     seen_names = models.JSONField(default=list, blank=True)
