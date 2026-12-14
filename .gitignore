@@ -158,3 +158,6 @@ $RECYCLE.BIN/
 .cursor/
 skills-lock.json
 
+# Desktop scraper app (local only)
+reachengine-scraper/
+

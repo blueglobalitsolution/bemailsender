@@ -454,7 +454,8 @@ class GmapsSaveSessionLeadsView(APIView):
             merge_leads_into_session(session_id, incoming)
             session = get_session(session_id) or session
 
-        saved, created = save_session_to_leads(session_id, request.user)
+        list_name = request.data.get("name") or None
+        saved, created = save_session_to_leads(session_id, request.user, name=list_name)
         if saved is None:
             return Response({"error": "No leads to save."}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -506,7 +507,8 @@ class GmapsSyncSessionView(APIView):
         if row is not None and (row.saved_list_id or not row.is_active):
             # If this session was already saved (or is complete), refresh the list
             # now so newly found emails appear there immediately.
-            saved, created = save_session_to_leads(session_id, request.user)
+            list_name = request.data.get("name") or None
+        saved, created = save_session_to_leads(session_id, request.user, name=list_name)
 
         return Response(
             {
