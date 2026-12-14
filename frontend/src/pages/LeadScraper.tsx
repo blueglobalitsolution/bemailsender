@@ -102,7 +102,11 @@ export default function LeadScraper() {
   const pollIntervalRef = React.useRef<any>(null);
   const noDataWarnTimerRef = React.useRef<number | null>(null);
 
+  // Results & Qualification (Step 2: AI Qualification)
+  const [leads, setLeads] = useState<ScrapedLead[]>([]);
+
   // Refs mirror state so the pagehide handler can always save the latest data.
+  // Must be declared AFTER the state they mirror (deps arrays evaluate eagerly).
   const gmapsSessionIdRef = useRef<string | null>(null);
   const leadsRef = useRef<ScrapedLead[]>([]);
   useEffect(() => {
@@ -111,9 +115,6 @@ export default function LeadScraper() {
   useEffect(() => {
     leadsRef.current = leads;
   }, [leads]);
-
-  // Results & Qualification (Step 2: AI Qualification)
-  const [leads, setLeads] = useState<ScrapedLead[]>([]);
   const [selectedLeads, setSelectedLeads] = useState<Set<number>>(new Set());
   const [searchedOnce, setSearchedOnce] = useState(false);
   const [qualifying, setQualifying] = useState(false);
