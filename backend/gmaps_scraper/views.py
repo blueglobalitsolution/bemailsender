@@ -190,37 +190,34 @@ class GmapsCollectView(APIView):
         total_count = len(session.leads_map)
         is_active = session.is_active
 
-        # Auto-enrich leads in background thread (extract emails, LinkedIn, decision maker names)
+        # Enrich the NEW leads while the request is still alive. A daemon
+        # thread used to be killed together with the gunicorn worker on its
+        # 180s timeout, silently losing all extracted emails. Keeping the work
+        # inside the request (bounded by the payload) makes it durable — the
+        # extension already sends RPC responses one at a time.
         if added_count > 0:
-            def bg_enrich_task(sess):
-                try:
-                    # Re-enrich leads that are marked enriched but still have no email —
-                    # older runs marked is_enriched=True even when extraction failed.
-                    leads_to_enrich = [
-                        l for l in sess.get_leads()
-                        if not l.get("is_enriched") or not l.get("email")
-                    ]
-                    if leads_to_enrich:
-                        enriched_results = run_enrichment_sync(leads_to_enrich, concurrency=3)
-                        if enriched_results:
-                            # Merge into a *fresh* DB row instead of persisting this
-                            # thread's stale snapshot — otherwise concurrent collects
-                            # can wipe emails that another thread just found.
-                            merge_leads_into_session(sess.session_id, enriched_results)
+            try:
+                new_leads = parsed_leads[:added_count]
+                # Only enrich leads that do not already carry a verified email.
+                to_enrich = [
+                    lead for lead in new_leads
+                    if not (lead.get("email") or "").strip()
+                ]
+                if to_enrich:
+                    enriched_results = run_enrichment_sync(to_enrich, concurrency=2)
+                    if enriched_results:
+                        merge_leads_into_session(session.session_id, enriched_results)
 
-                    # If the session is complete (or was already saved), refresh the
-                    # Leads list now that enrichment has run so it contains emails.
-                    row = GmapsSession.objects.filter(session_id=sess.session_id).first()
-                    if row is not None and (row.saved_list_id or not row.is_active):
-                        from django.contrib.auth import get_user_model
-                        user = get_user_model().objects.filter(pk=sess.user_id).first()
-                        if user is not None:
-                            save_session_to_leads(sess.session_id, user)
-                except Exception:
-                    pass
-
-            import threading
-            threading.Thread(target=bg_enrich_task, args=(session,), daemon=True).start()
+                # If the session just completed, save leads with emails right away.
+                row = GmapsSession.objects.filter(session_id=session.session_id).first()
+                if row is not None and not row.is_active:
+                    from django.contrib.auth import get_user_model
+                    user = get_user_model().objects.filter(pk=session.user_id).first()
+                    if user is not None:
+                        save_session_to_leads(session.session_id, user)
+            except Exception:
+                # Never fail collection because enrichment hit a bad site.
+                pass
 
         return Response(
             {
@@ -453,6 +450,22 @@ class GmapsSaveSessionLeadsView(APIView):
         if isinstance(incoming, list) and incoming:
             merge_leads_into_session(session_id, incoming)
             session = get_session(session_id) or session
+
+        # Final safety net: enrich any stored lead still missing an email so the
+        # Leads list never ends up with a blank email column again.
+        row = GmapsSession.objects.filter(session_id=session_id).first()
+        if row is not None:
+            pending = [
+                lead for lead in (row.leads or [])
+                if not (lead.get("email") or "").strip()
+            ]
+            if pending:
+                try:
+                    results = run_enrichment_sync(pending, concurrency=3)
+                    if results:
+                        merge_leads_into_session(session_id, results)
+                except Exception:
+                    pass
 
         list_name = request.data.get("name") or None
         saved, created = save_session_to_leads(session_id, request.user, name=list_name)
